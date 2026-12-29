@@ -46,8 +46,5 @@ Open the site, then add it to the home screen: Share, then Add to Home Screen in
 
 ## Deploy
 
-Live at https://blood-beats.vercel.app. After `./build.sh`, upload the `web` folder again:
+Live at https://blood-beats.vercel.app
 
-```bash
-npx vercel deploy --cwd web --prod --scope robedgell-3310
-```
