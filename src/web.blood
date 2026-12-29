@@ -46,6 +46,44 @@ pub fn bb_count_in_s(game: Game) -> f32 { count_in_s(game) }
 @export("bb_tick")
 pub fn bb_tick(mut game: Game, t: f32) -> u32 { tick(mut game, t) }
 
+/// The seed of the song just loaded, for rendering its sound.
+@export("bb_seed")
+pub fn bb_seed(game: Game) -> u32 { game.seed }
+
+/// The song's code as a number. The page writes it in base 32 for links.
+@export("bb_code")
+pub fn bb_code(game: Game) -> u32 { code(game) }
+
+/// Makes the next song the one a link names. Returns 0 for a code this game cannot play.
+@export("bb_use_code")
+pub fn bb_use_code(mut game: Game, n: u32) -> u32 { if use_code(mut game, n) { 1 } else { 0 } }
+
+/// Days since 1970 in UTC, which pick the daily song.
+@export("bb_today")
+pub fn bb_today(mut game: Game, day: u32) { game.today = day }
+
+@export("bb_score")
+pub fn bb_score(game: Game) -> u32 { game.score }
+
+/// The player's initials as one number.
+@export("bb_name")
+pub fn bb_name(game: Game) -> u32 { name_number(game) }
+
+/// Initials saved on an earlier visit.
+@export("bb_set_name")
+pub fn bb_set_name(mut game: Game, n: u32) { set_name(mut game, n) }
+
+/// A letter key, 0 for A. Returns 1 if the game was asking for initials and took it.
+@export("bb_type")
+pub fn bb_type(mut game: Game, letter: u32) -> u32 { if type_letter(mut game, letter) { 1 } else { 0 } }
+
+/// Starts a fresh list of top scores. `state` is a `BOARD_` value and `rank` the player's place, or 0.
+@export("bb_board")
+pub fn bb_board(mut game: Game, state: u32, rank: u32) { set_board(mut game, state, rank) }
+
+@export("bb_board_row")
+pub fn bb_board_row(mut game: Game, name: u32, score: u32) { add_row(mut game, name, score) }
+
 /// Draws a frame and returns how many numbers it wrote to `ops`.
 @export("bb_draw")
 pub fn bb_draw(game: Game, t: f32, wall: f32, mut ops: [f32], mut text: [u8]) -> u32 {

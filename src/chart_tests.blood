@@ -45,6 +45,8 @@ test "rolls sweep straight across the lanes" {
                 let right = first.lane == 0
                 assert right || first.lane == 3
                 for k in 0u32..4 { assert cues[i + k.to_u64()].lane == (if right { k } else { 3 - k }) }
+                // A roll lands on a note instead of just stopping.
+                assert cues[i + 4].step == first.step + 4
                 sweeps += 1
             }
             assert sweeps >= 5
@@ -76,7 +78,7 @@ test "every note lands on something you can hear" {
     for c in build_chart(song, HARD, 9) {
         let heard = false
         for e in song.evs {
-            if e.step == c.step && (e.part == Part.Lead || e.part == Part.Kick || e.part == Part.Snare) { heard = true }
+            if e.step == c.step && e.part != Part.Pad && e.part != Part.Crash { heard = true }
         }
         assert heard
     }
@@ -93,5 +95,81 @@ test "chart sizes are playable" {
         assert easy > 0.6 && easy < 2.4
         assert medium < 3.5
         assert hard > 2.2 && hard < 9.0
+    }
+}
+
+test "the long note in each tune is held, with nothing else to play until it ends" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let song = compose(style, seed)
+            for diff in 0u32..3 {
+                let cues = build_chart(song, diff, seed)
+                let holds: u64 = 0
+                for i in 0..cues.len() {
+                    let c = cues[i]
+                    if c.hold == 0.0 { continue }
+                    holds += 1
+                    assert c.step % (STEPS * 2) == STEPS && c.hold > 0.6 && c.hold < 1.25
+                    if i + 1 < cues.len() { assert cues[i + 1].t > c.t + c.hold }
+                }
+                assert holds == song.bars / 2
+            }
+        }
+    }
+}
+
+test "notes pass from hand to hand" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let song = compose(style, seed)
+            for diff in 0u32..3 {
+                let cues = build_chart(song, diff, seed)
+                // The lanes of the last two notes. Lanes 0 and 1 are the left hand, 2 and 3 the right.
+                let before = LANES
+                let last = LANES
+                for i in 0..cues.len() {
+                    let c = cues[i]
+                    // The second key of a two-key note.
+                    if i > 0 && cues[i - 1].step == c.step { continue }
+                    assert c.lane != last
+                    // No hand, or thumb, plays three in a row.
+                    assert !(before < LANES && before / 2 == last / 2 && last / 2 == c.lane / 2)
+                    before = last
+                    last = c.lane
+                }
+            }
+        }
+    }
+}
+
+test "choruses are the busiest part of a song, and intros and breaks the calmest" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let song = compose(style, seed)
+            for diff in 0u32..3 {
+                // Notes and bars in the quiet parts, the verses and the choruses.
+                let notes: [f64; 3] = [0.0, 0.0, 0.0]
+                let bars: [f64; 3] = [0.0, 0.0, 0.0]
+                for c in build_chart(song, diff, seed) {
+                    let part: u64 = match section_at(c.step / STEPS / 4, song.bars / 4) {
+                        .Verse => 1
+                        .Chorus => 2
+                        _ => 0
+                    }
+                    notes[part] += 1.0
+                }
+                for phrase in 0..(song.bars / 4) {
+                    let part: u64 = match section_at(phrase, song.bars / 4) {
+                        .Verse => 1
+                        .Chorus => 2
+                        _ => 0
+                    }
+                    bars[part] += 4.0
+                }
+                // Fast songs on easy have few notes to spare, so there the gap is small.
+                assert notes[2] / bars[2] > notes[1] / bars[1] * (if diff == EASY { 1.05 } else { 1.15 })
+                assert notes[1] / bars[1] > notes[0] / bars[0]
+            }
+        }
     }
 }

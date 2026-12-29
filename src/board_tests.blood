@@ -1,0 +1,119 @@
+namespace beats
+
+test "a song code names one song, waits on the menu, and is refused if the game has changed" {
+    let g = new_game(EASY, [])
+    g.style = METAL
+    g.diff = HARD
+    g.seed = 123456
+    let n = code(g)
+    assert code_text(n).len() == 6
+    let other = new_game(EASY, [])
+    other.screen = MENU
+    assert use_code(mut other, n) && other.style == METAL && other.diff == HARD && other.seed == 123456
+    assert text_at(other, 0.0)?.contains("song ${code_text(n)} from a link") && buttons(other)[0].label == "PLAY ${code_text(n)}"
+    // The next load plays it, whatever random number the page offers, and only once.
+    load(mut other, 999)
+    assert other.seed == 123456 && code(other) == n
+    load(mut other, 999)
+    assert other.seed == 999
+    // Choosing another style or difficulty lets a linked song go.
+    other.screen = MENU
+    assert use_code(mut other, n) && other.fixed == 1
+    let _ = key_down(mut other, KEY_DOWN, 0.0)
+    assert other.fixed == 0 && buttons(other)[0].label == "PLAY"
+    assert !use_code(mut other, n + 12 * SEEDS) && !use_code(mut other, 5)
+}
+
+test "a code keeps meaning the same notes" {
+    // If this fails, the music or the charts changed. Bump GEN, so old links and scores are not mixed with new ones.
+    let g = new_game(MEDIUM, [])
+    g.seed = 7
+    g.fixed = 1
+    load(mut g, 0)
+    let sum: u64 = 0
+    for i in 0..g.count.to_u64() { sum += (g.notes[i].lane.to_u64() + 1) * (i + 1) }
+    assert code_text(code(g)) == "0D0007" && g.count == 150 && sum == 27926
+}
+
+test "today's song is the same for everyone and changes each day" {
+    let a = new_game(HARD, [])
+    a.today = 20451
+    daily(mut a)
+    let b = new_game(EASY, [])
+    b.today = 20451
+    daily(mut b)
+    assert a.seed == b.seed && a.style == b.style && a.diff == HARD && is_daily(a)
+    b.today = 20452
+    daily(mut b)
+    assert a.seed != b.seed && a.style != b.style
+    let g = new_game(EASY, [])
+    g.screen = MENU
+    g.today = 20451
+    assert key_down(mut g, KEY_DAILY, 0.0) == DO_LOAD && g.fixed == 1 && g.seed == a.seed && g.style == a.style
+}
+
+test "a first cleared song asks for initials, then sends the score" {
+    let g = new_game(EASY, [])
+    g.end_t = 1.0
+    assert tick(mut g, 2.0) == DO_NOTHING && g.screen == DONE && g.naming == 1
+    assert text_at(g, 0.0)?.contains("your initials")
+    // R and O typed, then the third letter moved from A to B.
+    assert type_letter(mut g, 17) && type_letter(mut g, 14)
+    let _ = key_down(mut g, KEY_UP, 0.0)
+    assert buttons(g).len() == 1
+    assert key_down(mut g, KEY_ENTER, 0.0) == DO_SUBMIT && g.named == 1 && g.naming == 0
+    assert name_text(name_number(g)) == "ROB" && name_number(g) == 11857
+    // From then on a cleared song sends its score at once.
+    g.screen = PLAYING
+    assert tick(mut g, 2.0) == DO_SUBMIT && g.naming == 0
+    // Saved initials come back from the page as one number.
+    let again = new_game(EASY, [])
+    set_name(mut again, 11857)
+    assert again.name == g.name && again.named == 1
+    assert !type_letter(mut again, 3)
+}
+
+test "initials can be picked by tapping on any shape of screen, and skipped" {
+    for size in [(1280.0f32, 720.0f32), (1800.0f32, 720.0f32), (720.0f32, 1100.0f32), (720.0f32, 1800.0f32)] {
+        let g = new_game(EASY, [])
+        g.view_w = size.0
+        g.view_h = size.1
+        g.screen = DONE
+        g.naming = 1
+        for b in buttons(g) { assert b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= size.0 && b.y + b.h <= size.1 }
+        let cell = name_cell(layout(g), 1)
+        assert cell.0 > 80.0 && cell.0 < size.0 - 80.0 && cell.1 + 120.0 < size.1
+        assert click(mut g, cell.0, cell.1 - 40.0, 0.0, true) == DO_NOTHING
+        assert g.name == [0, 1, 0] && g.name_at == 1
+        let _ = click(mut g, cell.0, cell.1 + 40.0, 0.0, true)
+        let _ = click(mut g, cell.0, cell.1 + 40.0, 0.0, true)
+        assert g.name == [0, 25, 0]
+        assert key_down(mut g, KEY_ESC, 0.0) == DO_BOARD && g.named == 0 && g.naming == 0
+    }
+}
+
+test "the results screen lists the top scores and marks nothing it was not sent" {
+    let g = new_game(EASY, [])
+    g.screen = DONE
+    assert text_at(g, 0.0)?.contains("fetching scores")
+    set_board(mut g, BOARD_READY, 2)
+    assert text_at(g, 0.0)?.contains("no scores yet")
+    add_row(mut g, 0, 5000)
+    add_row(mut g, 11857, 4000)
+    let text = text_at(g, 0.0)?
+    assert text.contains("TOP SCORES") && text.contains("AAA") && text.contains("ROB") && text.contains("5,000")
+    for i in 0u32..20 { add_row(mut g, i, i) }
+    assert g.rows == 10
+    // A place below the top ten is still told, and so is one that a short screen has no room for.
+    g.rank = 23
+    assert text_at(g, 0.0)?.contains("you are #23")
+    g.rank = 10
+    assert !text_at(g, 0.0)?.contains("you are")
+    g.view_w = 720.0
+    g.view_h = 1100.0
+    assert text_at(g, 0.0)?.contains("you are #10")
+    set_board(mut g, BOARD_NONE, 0)
+    assert text_at(g, 0.0)?.contains("can't be reached") && !text_at(g, 0.0)?.contains("ROB")
+    assert key_down(mut g, KEY_SHARE, 0.0) == DO_SHARE
+    assert key_down(mut g, KEY_REPLAY, 0.0) == DO_LOAD && g.fixed == 1
+}

@@ -143,7 +143,8 @@ fn rhythm(mut rng: u64, style: u32, busy: bool) -> str {
 fn write_tune(mut rng: u64, style: u32, busy: bool) -> Vec<Tone> {
     let first = rhythm(mut rng, style, busy)
     let second = if chance(mut rng, 0.6) { rhythm(mut rng, style, busy) } else { first.clone() }
-    let both = "$first$second"
+    // The second bar opens on a half note, which the player holds. Its end is left free for rolls.
+    let both = "${first}x.......${second[8..16]}"
     let tune: Vec<Tone> = []
     let degree: i32 = 0
     // Which way the current roll runs, or 0 outside one.
@@ -172,8 +173,10 @@ fn write_tune(mut rng: u64, style: u32, busy: bool) -> Vec<Tone> {
         } else {
             degree += if chance(mut rng, 0.5) { 1 } else { -1 }
         }
+        // Only the held note rings for a whole half bar.
+        let most: u64 = if step == STEPS { 8 } else { 6 }
         let len: u64 = 1
-        while step + len < STEPS * 2 && len < 6 && !hit(both, step + len) { len += 1 }
+        while step + len < STEPS * 2 && len < most && !hit(both, step + len) { len += 1 }
         tune.push(Tone { step, len, degree })
     }
     tune

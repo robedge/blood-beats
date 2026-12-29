@@ -254,3 +254,22 @@ test "the count-in fits in the page's three second lead" {
         }
     }
 }
+
+test "a hold pays when the key stays down to its end, and not when it is let go early" {
+    for kept in [true, false] {
+        let g = new_game(EASY, [(5.0, 1)])
+        g.notes[0].hold = 1.0
+        let _ = key_down(mut g, 1, 5.0)
+        assert g.score == 100 && g.notes[0].tail == HOLDING
+        let _ = tick(mut g, 5.5)
+        assert g.notes[0].tail == HOLDING
+        if !kept { release(mut g, 1) }
+        let _ = tick(mut g, 5.6)
+        assert g.notes[0].tail == (if kept { HOLDING } else { DROPPED })
+        // Letting go just before the end is forgiven.
+        release(mut g, 1)
+        let _ = tick(mut g, 5.9)
+        assert g.notes[0].tail == (if kept { HELD } else { DROPPED })
+        assert g.score == (if kept { 200 } else { 100 }) && g.combo == 1 && g.holding[1] == 0
+    }
+}

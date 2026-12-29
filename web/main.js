@@ -3,13 +3,15 @@ import { loadBlood, alloc } from './wasm.js'
 
 const RATE = 48000, LEAD_IN_S = 3
 const MAX_OPS = 65536, MAX_TEXT = 65536
-const PLAYING = 2
-const LOAD = 1, PAUSE = 2, RESUME = 3, STOP = 4
+const PLAYING = 2, FAILED = 4
+const LOAD = 1, PAUSE = 2, RESUME = 3, STOP = 4, SHARE = 5, SUBMIT = 6, BOARD = 7
 const KEYS = {
   d: 0, f: 1, j: 2, k: 3,
   arrowup: 4, arrowdown: 5, arrowleft: 6, arrowright: 7,
-  enter: 8, ' ': 8, escape: 9, q: 10,
+  enter: 8, ' ': 8, escape: 9, q: 10, r: 11, s: 12, t: 13,
 }
+const NAME_KEY = 'blood-beats-name'
+const WAIT = 0, READY = 1, NONE = 2
 const ESC = 9
 
 const stage = document.getElementById('stage')
@@ -62,7 +64,46 @@ function act(what) {
     audio.suspend()
   }
   if (what === RESUME) audio.resume().then(() => { offset = heard() - performance.now() / 1000 }, fail)
-  if (what === STOP) stop()
+  if (what === STOP) {
+    stop()
+    if (screen() === FAILED) scores(false)
+  }
+  if (what === SHARE) share()
+  if (what === SUBMIT) scores(true)
+  if (what === BOARD) scores(false)
+}
+
+// The song as six letters and digits, for links and for its leaderboard.
+const songCode = () => (blood.bb_code(game) >>> 0).toString(32).toUpperCase().padStart(6, '0')
+
+function share() {
+  const url = `${location.origin}${location.pathname}?song=${songCode()}`
+  if (navigator.share) navigator.share({ title: 'Blood Beats', text: 'Can you beat me on this song?', url }).catch(() => {})
+  else navigator.clipboard.writeText(url).then(() => { status.textContent = 'Link copied.' }, () => { status.textContent = url })
+}
+
+// Initials travel as text, and live in the game as one number.
+const initials = n => String.fromCharCode(...[n / 676, n / 26, n].map(c => 65 + Math.floor(c) % 26))
+const number = name => [...name].reduce((n, c) => n * 26 + c.charCodeAt(0) - 65, 0)
+
+// Fetches the song's top scores, first sending the player's own if `submit` is set.
+async function scores(submit) {
+  const song = songCode(), name = blood.bb_name(game) >>> 0
+  blood.bb_board(game, WAIT, 0)
+  if (submit) try { localStorage.setItem(NAME_KEY, name) } catch {}
+  try {
+    const response = await (submit
+      ? fetch('api/scores', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ song, name: initials(name), score: blood.bb_score(game) >>> 0 }) })
+      : fetch(`api/scores?song=${song}`))
+    if (!response.ok) throw new Error(response.status)
+    const { rows, rank = 0 } = await response.json()
+    if (song !== songCode()) return
+    blood.bb_board(game, READY, rank)
+    for (const row of rows) blood.bb_board_row(game, number(row.name), row.score)
+  } catch (error) {
+    console.error(error)
+    if (song === songCode()) blood.bb_board(game, NONE, 0)
+  }
 }
 
 function load() {
@@ -72,12 +113,12 @@ function load() {
   // Lets the game be heard on an iPhone with the silent switch on.
   if (navigator.audioSession) navigator.audioSession.type = 'playback'
   audio.resume()
-  const seed = crypto.getRandomValues(new Uint32Array(1))[0]
-  blood.bb_load(game, seed)
+  // The game keeps this number, unless a link, a replay or the daily song already chose the song.
+  blood.bb_load(game, crypto.getRandomValues(new Uint32Array(1))[0])
   frozen = -LEAD_IN_S
   offset = null
   const style = new Uint32Array(blood.memory.buffer, game, 2)[1]
-  worker.postMessage({ id: ++song, style, seed })
+  worker.postMessage({ id: ++song, style, seed: blood.bb_seed(game) >>> 0 })
 }
 
 async function play(left, right) {
@@ -128,8 +169,12 @@ function stop() {
 }
 
 addEventListener('keydown', event => {
-  const key = KEYS[event.key.toLowerCase()]
-  if (key === undefined || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  const typed = event.key.toLowerCase()
+  // While the game asks for initials, letters are letters.
+  if (blood && /^[a-z]$/.test(typed) && blood.bb_type(game, typed.charCodeAt(0) - 97)) return event.preventDefault()
+  const key = KEYS[typed]
+  if (key === undefined) return
   event.preventDefault()
   if (event.repeat || !blood) return
   // The event's own time is earlier than now if the page was busy drawing.
@@ -268,6 +313,7 @@ function frame(now) {
     stage.height = height
   }
   blood.bb_view(game, ...stageSize())
+  blood.bb_today(game, Math.floor(Date.now() / 86400000))
   const t = songTime(now)
   act(blood.bb_tick(game, t))
   const count = blood.bb_draw(game, t, now / 1000, ops, MAX_OPS, text, MAX_TEXT) >>> 0
@@ -290,5 +336,12 @@ loadBlood().then(exports => {
   new Uint8Array(exports.memory.buffer, game, size).fill(0)
   blood = exports
   if (matchMedia('(pointer: coarse)').matches) blood.bb_use_touch(game)
+  let saved = null
+  try { saved = localStorage.getItem(NAME_KEY) } catch {}
+  if (/^\d{1,5}$/.test(saved) && saved < 17576) blood.bb_set_name(game, +saved)
+  const linked = new URLSearchParams(location.search).get('song')
+  if (linked && !(/^[0-9a-v]{6}$/i.test(linked) && blood.bb_use_code(game, parseInt(linked, 32)))) {
+    status.textContent = 'That song link doesn\'t work with this version of the game.'
+  }
   requestAnimationFrame(frame)
 }).catch(error => { status.textContent = `Could not load the game: ${error.message}` })

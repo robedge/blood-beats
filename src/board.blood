@@ -1,0 +1,126 @@
+namespace beats
+
+/// Bump this when a change to the music or the charts makes old song codes play differently.
+/// Codes from another generation are refused, so a link never plays the wrong song.
+pub const GEN: u32 = 1
+/// Songs per style. A seed fits the last four letters of a song code.
+pub const SEEDS: u32 = 1048576
+
+/// Whether the song's top scores are on their way, here, or could not be fetched.
+pub const BOARD_WAIT: u32 = 0
+pub const BOARD_READY: u32 = 1
+pub const BOARD_NONE: u32 = 2
+
+const DIGITS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const LETTERS_AZ: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+/// The song being played as one number: the generation, the style and difficulty, then the seed.
+pub fn code(g: Game) -> u32 { (GEN * 12 + g.style * 3 + g.diff) * SEEDS + g.seed }
+
+/// Six letters and digits, the way JavaScript writes a number in base 32.
+pub fn code_text(n: u32) -> str {
+    let out = ""
+    let place: u32 = 33554432
+    for _ in 0..6 {
+        let digit = (n / place % 32).to_u64()
+        out.push(DIGITS[digit..digit + 1])
+        place /= 32
+    }
+    out
+}
+
+/// Makes the next load play the song a code names. Returns false for a code this game cannot play.
+pub fn use_code(mut g: Game, n: u32) -> bool {
+    let top = n / SEEDS
+    if top / 12 != GEN { return false }
+    g.style = top % 12 / 3
+    g.diff = top % 3
+    g.seed = n % SEEDS
+    g.fixed = 1
+    true
+}
+
+fn daily_seed(day: u32) -> u32 { (audio.hash_event_seed(day.to_u64(), 0, 0) % SEEDS.to_u64()).to_u32() }
+
+/// Makes the next load play today's song, which is the same for everyone. The difficulty stays the player's.
+pub fn daily(mut g: Game) {
+    g.style = g.today % 4
+    g.seed = daily_seed(g.today)
+    g.fixed = 1
+}
+
+pub fn is_daily(g: Game) -> bool { g.style == g.today % 4 && g.seed == daily_seed(g.today) }
+
+/// Initials as one number, the way the page stores and sends them.
+pub fn name_number(g: Game) -> u32 { (g.name[0] * 26 + g.name[1]) * 26 + g.name[2] }
+
+pub fn set_name(mut g: Game, n: u32) {
+    g.name = [n / 676 % 26, n / 26 % 26, n % 26]
+    g.named = 1
+}
+
+pub fn letter(n: u32) -> str {
+    let at = (n % 26).to_u64()
+    LETTERS_AZ[at..at + 1].clone()
+}
+
+pub fn name_text(n: u32) -> str { "${letter(n / 676)}${letter(n / 26)}${letter(n)}" }
+
+/// A letter typed while the game asks for initials. Returns false when it is not asking.
+pub fn type_letter(mut g: Game, letter: u32) -> bool {
+    if g.naming == 0 || letter >= 26 { return false }
+    g.name[g.name_at.to_u64()] = letter
+    g.name_at = std.num.min(g.name_at + 1, 2u32)
+    true
+}
+
+/// Arrows pick initials: left and right move, up and down change the letter.
+fn name_key(mut g: Game, key: u32) -> u32 {
+    let at = g.name_at.to_u64()
+    match key {
+        KEY_LEFT => { g.name_at = (g.name_at + 2) % 3 }
+        KEY_RIGHT => { g.name_at = (g.name_at + 1) % 3 }
+        KEY_UP => { g.name[at] = (g.name[at] + 1) % 26 }
+        KEY_DOWN => { g.name[at] = (g.name[at] + 25) % 26 }
+        KEY_ENTER => {
+            g.naming = 0
+            g.named = 1
+            return DO_SUBMIT
+        }
+        KEY_ESC => {
+            g.naming = 0
+            return DO_BOARD
+        }
+        _ => {}
+    }
+    DO_NOTHING
+}
+
+/// A key on the results screen.
+pub fn results_key(mut g: Game, key: u32) -> u32 {
+    if g.naming == 1 { return name_key(mut g, key) }
+    match key {
+        KEY_ENTER => DO_LOAD
+        KEY_REPLAY => {
+            g.fixed = 1
+            DO_LOAD
+        }
+        KEY_SHARE => DO_SHARE
+        KEY_ESC | KEY_QUIT => to_menu(mut g)
+        _ => DO_NOTHING
+    }
+}
+
+/// Empties the board, ready for rows from the page.
+pub fn set_board(mut g: Game, state: u32, rank: u32) {
+    g.board = state
+    g.rank = rank
+    g.rows = 0
+}
+
+pub fn add_row(mut g: Game, name: u32, score: u32) {
+    if g.rows >= 10 { return }
+    g.row_name[g.rows.to_u64()] = name
+    g.row_score[g.rows.to_u64()] = score
+    g.rows += 1
+}

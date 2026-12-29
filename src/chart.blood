@@ -13,7 +13,12 @@ pub struct Cue {
     pub step: u64
     pub t: f32
     pub lane: u32
+    /// Seconds to keep the key down, or 0 for a tap.
+    pub hold: f32
 }
+
+/// A tune note this many steps long is held. Each tune has one, at the start of its second bar.
+const HOLD_STEPS: u64 = 8
 
 /// Everything a difficulty changes.
 @derive(Copy)
@@ -54,7 +59,8 @@ pub fn paces(song: Song, rule: Rules) -> (u64, u64) {
     (steady, std.num.max(spacing(song.step_s(), rule.roll_s), steady / 2))
 }
 
-/// Orders for walking the lanes. Each uses all four, so no lane is hit twice in a row.
+/// Orders for walking the lanes. Lanes 0 and 1 are the left hand, 2 and 3 the right.
+/// The first two are stairs, two notes to a hand. The rest swap hands on every note.
 const WALKS: [[u32; 4]; 6] = [
     [0, 1, 2, 3]
     [3, 2, 1, 0]
@@ -66,15 +72,47 @@ const WALKS: [[u32; 4]; 6] = [
 const RIGHT_WALK: u64 = 0
 const LEFT_WALK: u64 = 1
 
+const NO_CUE: u32 = 0
+const STEADY: u32 = 1
+const ROLL: u32 = 2
+
+/// How much of the steady pace a section plays, so a song builds and lets go:
+/// all of it in a chorus, three notes in four in a verse, and half in an intro or a break.
+fn plays(section: Section, step: u64, steady: u64) -> bool {
+    match section {
+        .Chorus => true
+        .Verse => step / steady % 4 != 3
+        _ => step % (steady * 2) == 0
+    }
+}
+
+/// What the player gets on `step`: nothing, a steady note or part of a roll.
+fn cue_at(on: [Slot], step: u64, steady: u64, quick: u64, every: u64, section: Section) -> u32 {
+    // A chorus plays along with the whole band. Elsewhere notes keep to the tune and the main drums.
+    let heard = if section == Section.Chorus { on[step].any } else { sounds(on[step]) }
+    if step % quick != 0 || !heard { return NO_CUE }
+    // The held note is always played.
+    if on[step].long >= HOLD_STEPS { return if step % steady == 0 { STEADY } else { NO_CUE } }
+    // Rolls belong to choruses, and to the bar that leads out of a verse.
+    let rolling = section == Section.Chorus || (section == Section.Verse && step / STEPS % 4 == 3)
+    if rolling && rolls(on, step, quick, steady, every) { return ROLL }
+    if step % steady == 0 && plays(section, step, steady) { STEADY } else { NO_CUE }
+}
+
 /// What sounds on one step, for choosing notes.
 @derive(Copy)
 struct Slot {
     lead: u32
     drum: bool
+    /// How many steps the tune's note lasts.
+    long: u64
+    /// Whether anything with a beat sounds: the tune, drums, hats, bass or the arpeggio.
+    any: bool
 }
 
 /// Steady notes on the beat, broken up by rolls that sweep across the lanes.
 /// Every verse, or every chorus, moves the same way, so a song's patterns can be learned.
+/// Each new pattern starts on the hand that did not play last, so one move sets up the next.
 pub fn build_chart(song: Song, diff: u32, seed: u64) -> Vec<Cue> {
     let rule = rules(diff)
     let step_s = song.step_s()
@@ -82,21 +120,27 @@ pub fn build_chart(song: Song, diff: u32, seed: u64) -> Vec<Cue> {
     let steady = pace.0
     let quick = pace.1
     let every = rule.roll_steps / (quick * 4)
-    let on = Vec.filled<Slot>(song.bars * STEPS, Slot { lead: 0, drum: false })
+    let on = Vec.filled<Slot>(song.bars * STEPS, Slot { lead: 0, drum: false, long: 0, any: false })
     for e in song.evs {
-        if e.part == Part.Lead { on[e.step].lead = e.midi }
+        if e.part != Part.Pad && e.part != Part.Crash { on[e.step].any = true }
+        if e.part == Part.Lead {
+            on[e.step].lead = e.midi
+            on[e.step].long = e.len
+        }
         // Drums count on the beat, and in the fill that ends every fourth bar.
         let fill = e.step / STEPS % 4 == 3 && e.step % STEPS >= 12
         if (e.part == Part.Kick || e.part == Part.Snare) && (e.step % 4 == 0 || fill) { on[e.step].drum = true }
     }
     let cues: Vec<Cue> = []
     let last = LANES
+    // The first step after the note being held. Nothing else is played until then.
+    let free: u64 = 0
     for bar in 0..song.bars {
         let at = bar * STEPS
+        let section = section_at(bar / 4, song.bars / 4)
         let rhythm: u32 = 0
         for step in at..(at + STEPS) {
-            let taken = step % quick == 0 && sounds(on[step]) && (step % steady == 0 || rolls(on, step, quick, steady, every))
-            rhythm = rhythm * 2 + (if taken { 1 } else { 0 })
+            rhythm = rhythm * 2 + (if cue_at(on, step, steady, quick, every, section) == NO_CUE { 0 } else { 1 })
         }
         // Bars go in fours: a move, an answer, the move again, then an ending.
         let turn: u32 = match bar % 4 {
@@ -104,35 +148,50 @@ pub fn build_chart(song: Song, diff: u32, seed: u64) -> Vec<Cue> {
             3 => 2
             _ => 0
         }
-        let part: u32 = match section_at(bar / 4, song.bars / 4) {
+        let part: u32 = match section {
             .Intro => 0
             .Verse => 1
             .Chorus => 2
             .Break => 3
         }
         let state = audio.hash_event_seed(seed, rhythm, part * 4 + turn)
-        let walk = below(mut state, WALKS.len())
+        let pattern = below(mut state, WALKS.len())
+        let walk = pattern
         let place: u64 = 0
         let in_roll = false
+        // Set where a pattern begins: at the start of the bar and after a roll.
+        let fresh = true
         for step in at..(at + STEPS) {
-            if step % quick != 0 || !sounds(on[step]) { continue }
-            let roll = rolls(on, step, quick, steady, every)
-            if !roll && step % steady != 0 { continue }
+            let kind = cue_at(on, step, steady, quick, every, section)
+            if step < free || kind == NO_CUE { continue }
+            let held = on[step].long >= HOLD_STEPS
+            let roll = kind == ROLL
             if roll && !in_roll {
-                // Sweep the way the tune runs, unless that repeats the last lane.
+                // Sweep the way the tune runs, unless that starts on the hand that just played.
                 walk = if falls(on, step, quick) { LEFT_WALK } else { RIGHT_WALK }
-                if WALKS[walk][0] == last { walk = 1 - walk }
+                if WALKS[walk][0] / 2 == last / 2 { walk = 1 - walk }
                 place = 0
+            } else if in_roll && !roll {
+                walk = pattern
+                place = 0
+                fresh = true
+            }
+            if fresh && !roll {
+                while WALKS[walk][place % 4] / 2 == last / 2 { place += 1 }
+                fresh = false
             }
             in_roll = roll
-            if WALKS[walk][place % 4] == last { place += 1 }
             let lane = WALKS[walk][place % 4]
             place += 1
             let t = (step.to_f64() * step_s).to_f32()
-            cues.push(Cue { step, t, lane })
-            if rule.chord_steps > 0 && step % rule.chord_steps == 0 && on[step].drum && !roll {
+            // A hold lasts as long as its note sounds.
+            let hold: f32 = if held { (on[step].long.to_f64() * step_s * 0.92).to_f32() } else { 0.0 }
+            if held { free = step + on[step].long }
+            cues.push(Cue { step, t, lane, hold })
+            // Two-key notes are kept for the chorus.
+            if rule.chord_steps > 0 && step % rule.chord_steps == 0 && on[step].drum && !roll && !held && section == Section.Chorus {
                 // One key for each hand, avoiding the finger that just played.
-                cues.push(Cue { step, t, lane: if LANES - 1 - lane == last { (lane + 2) % LANES } else { LANES - 1 - lane } })
+                cues.push(Cue { step, t, lane: if LANES - 1 - lane == last { (lane + 2) % LANES } else { LANES - 1 - lane }, hold: 0.0 })
             }
             last = lane
         }
@@ -149,7 +208,9 @@ fn rolls(on: [Slot], step: u64, quick: u64, steady: u64, every: u64) -> bool {
     let first = stretch * quick * 4
     let count: u64 = 0
     for i in 0..4 { if sounds(on[first + i * quick]) { count += 1 } }
-    sounds(on[first]) && count >= 3
+    // A roll must land on a note, so it never just stops.
+    let landing = first + quick * 4
+    sounds(on[first]) && count >= 3 && landing < on.len() && sounds(on[landing])
 }
 
 /// Whether the tune goes down over the roll that starts at `first`.

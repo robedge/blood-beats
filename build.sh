@@ -7,4 +7,5 @@ export BLOOD_CC="${BLOOD_CC:-$brew/opt/llvm/bin/clang}"
 export BLOOD_WASM_LD="${BLOOD_WASM_LD:-$brew/opt/lld/bin/wasm-ld}"
 blood check
 blood test
+node --test tests/scores.test.mjs
 blood build beats --target wasm32-unknown-unknown --emit cdylib -o web/beats.wasm

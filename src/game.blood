@@ -15,6 +15,9 @@ pub const KEY_RIGHT: u32 = 7
 pub const KEY_ENTER: u32 = 8
 pub const KEY_ESC: u32 = 9
 pub const KEY_QUIT: u32 = 10
+pub const KEY_REPLAY: u32 = 11
+pub const KEY_SHARE: u32 = 12
+pub const KEY_DAILY: u32 = 13
 
 /// What the player last used, so the screen can name the right controls.
 pub const LETTERS: u32 = 0
@@ -27,12 +30,22 @@ pub const DO_LOAD: u32 = 1
 pub const DO_PAUSE: u32 = 2
 pub const DO_RESUME: u32 = 3
 pub const DO_STOP: u32 = 4
+/// Share a link to this song.
+pub const DO_SHARE: u32 = 5
+/// Send the score to the song's leaderboard, or only fetch the leaderboard.
+pub const DO_SUBMIT: u32 = 6
+pub const DO_BOARD: u32 = 7
 
 pub const PENDING: u32 = 0
 pub const PERFECT: u32 = 1
 pub const GOOD: u32 = 2
 pub const MISS: u32 = 3
 pub const STRAY: u32 = 4
+
+/// How the rest of a held note is going.
+pub const HOLDING: u32 = 1
+pub const HELD: u32 = 2
+pub const DROPPED: u32 = 3
 
 /// Before the first press, so nothing glows at the start.
 const LONG_AGO: f32 = -100.0
@@ -43,6 +56,9 @@ pub struct Note {
     pub hit_t: f32
     pub lane: u32
     pub state: u32
+    /// Seconds to keep the key down after the hit, or 0 for a tap.
+    pub hold: f32 = 0.0
+    pub tail: u32 = 0
 }
 
 /// The whole game. It lives in memory the page allocates, so it has no pointers.
@@ -75,15 +91,36 @@ pub struct Game {
     pub streak: u32
     pub streak_t: f32
     pub streak_lost: u32
+    /// The note each lane is holding, counted from 1, or 0 for none.
+    pub holding: [u32; 4] = [0; 4]
+    /// The song's seed. While `fixed` is 1 the next load plays it again instead of a new song.
+    pub seed: u32 = 0
+    pub fixed: u32 = 0
+    /// Days since 1970 in UTC, which pick the daily song.
+    pub today: u32 = 0
+    /// The player's initials as letters 0 to 25, the one being changed, whether they are saved, and whether the game is asking for them.
+    pub name: [u32; 3] = [0; 3]
+    pub name_at: u32 = 0
+    pub named: u32 = 0
+    pub naming: u32 = 0
+    /// The song's top scores: a `BOARD_` state, the player's place counted from 1, and up to ten rows.
+    pub board: u32 = 0
+    pub rank: u32 = 0
+    pub rows: u32 = 0
+    pub row_name: [u32; 10] = [0; 10]
+    pub row_score: [u32; 10] = [0; 10]
 }
 
-/// Sets up a new song and waits for its sound to be rendered.
-pub fn load(mut g: Game, seed: u64) {
+/// Sets up a song and waits for its sound to be rendered. `random` picks a new song unless one is fixed.
+pub fn load(mut g: Game, random: u64) {
+    if g.fixed == 0 { g.seed = (random % SEEDS.to_u64()).to_u32() }
+    g.fixed = 0
+    let seed = g.seed.to_u64()
     let song = compose(g.style, seed)
     let cues = build_chart(song, g.diff, seed)
     g.count = std.num.min(cues.len(), MAX_NOTES).to_u32()
     for i in 0..g.count.to_u64() {
-        g.notes[i] = Note { t: cues[i].t, hit_t: 0.0, lane: cues[i].lane, state: PENDING }
+        g.notes[i] = Note { t: cues[i].t, hit_t: 0.0, lane: cues[i].lane, state: PENDING, hold: cues[i].hold, tail: 0 }
     }
     g.next = 0
     g.score = 0
@@ -104,6 +141,7 @@ pub fn load(mut g: Game, seed: u64) {
     for lane in 0..4 {
         g.press_t[lane] = LONG_AGO
         g.held[lane] = 0
+        g.holding[lane] = 0
     }
     g.screen = LOADING
 }
@@ -143,6 +181,10 @@ pub fn press(mut g: Game, lane: u32, t: f32) {
         let perfect = off <= rule.perfect_s
         g.notes[i].state = if perfect { PERFECT } else { GOOD }
         g.notes[i].hit_t = t
+        if n.hold > 0.0 {
+            g.notes[i].tail = HOLDING
+            g.holding[lane.to_u64()] = i.to_u32() + 1
+        }
         g.combo += 1
         g.best = std.num.max(g.best, g.combo)
         if milestone(g.combo) {
@@ -162,10 +204,31 @@ pub fn press(mut g: Game, lane: u32, t: f32) {
     g.verdict_t = t
 }
 
-/// Moves the song on to time `t`: passes missed notes and ends the song.
+/// When a held note counts as kept to its end. Letting go a touch early is forgiven.
+pub fn hold_end(n: Note, rule: Rules) -> f32 { n.t + n.hold - rule.good_s }
+
+/// Pays for holds kept to their end and drops those let go early.
+/// Key releases carry no time, so they are noticed here, on the next frame.
+fn judge_holds(mut g: Game, t: f32, rule: Rules) {
+    for lane in 0..4 {
+        if g.holding[lane] == 0 { continue }
+        let i = (g.holding[lane] - 1).to_u64()
+        let done = t >= hold_end(g.notes[i], rule)
+        if !done && g.held[lane] == 1 { continue }
+        g.holding[lane] = 0
+        g.notes[i].tail = if done { HELD } else { DROPPED }
+        if done {
+            g.score += multiplier(g.combo) * 100
+            g.health = std.f32.min(1.0, g.health + 0.015)
+        }
+    }
+}
+
+/// Moves the song on to time `t`: judges holds, passes missed notes and ends the song.
 pub fn tick(mut g: Game, t: f32) -> u32 {
     if g.screen != PLAYING { return DO_NOTHING }
     let rule = rules(g.diff)
+    judge_holds(mut g, t, rule)
     for i in g.next.to_u64()..g.count.to_u64() {
         if g.notes[i].t + rule.good_s >= t { break }
         if g.notes[i].state == PENDING {
@@ -180,10 +243,18 @@ pub fn tick(mut g: Game, t: f32) -> u32 {
         if g.health <= 0.0 {
             g.health = 0.0
             g.screen = FAILED
+            set_board(mut g, BOARD_WAIT, 0)
             return DO_STOP
         }
     }
-    if t >= g.end_t { g.screen = DONE }
+    if t >= g.end_t {
+        g.screen = DONE
+        set_board(mut g, BOARD_WAIT, 0)
+        // A first score needs initials before it can go on the board.
+        if g.named == 1 { return DO_SUBMIT }
+        g.naming = 1
+        g.name_at = 0
+    }
     DO_NOTHING
 }
 
@@ -211,7 +282,10 @@ pub fn key_down(mut g: Game, key: u32, t: f32) -> u32 {
                 3 => { g.diff = (g.diff + 1) % 3 }
                 _ => {}
             }
-            if key == KEY_ENTER { DO_LOAD } else { DO_NOTHING }
+            // A song from a link is for one style and difficulty, so choosing another lets it go.
+            if lane < LANES { g.fixed = 0 }
+            if key == KEY_DAILY { daily(mut g) }
+            if key == KEY_ENTER || key == KEY_DAILY { DO_LOAD } else { DO_NOTHING }
         }
         PLAYING => {
             if lane < LANES {
@@ -230,10 +304,7 @@ pub fn key_down(mut g: Game, key: u32, t: f32) -> u32 {
             if key == KEY_QUIT { to_menu(mut g) } else { DO_NOTHING }
         }
         LOADING => if key == KEY_ESC { to_menu(mut g) } else { DO_NOTHING }
-        _ => {
-            if key == KEY_ENTER { return DO_LOAD }
-            if key == KEY_ESC || key == KEY_QUIT { to_menu(mut g) } else { DO_NOTHING }
-        }
+        _ => results_key(mut g, key)
     }
 }
 

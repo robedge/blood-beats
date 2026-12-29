@@ -63,6 +63,12 @@ struct Layout {
     /// Where the score and health go. On phones they stay clear of the clock, the camera and round corners.
     hud_x: f32
     hud_y: f32
+    /// The top scores on the results screen.
+    board_x: f32
+    board_y: f32
+    board_w: f32
+    board_gap: f32
+    board_size: f32
 }
 
 fn layout(g: Game) -> Layout {
@@ -74,6 +80,7 @@ fn layout(g: Game) -> Layout {
             row_y: 318.0, row_gap: 44.0, row_size: 26.0, row_right: 480.0, button_h: 44.0, button_size: 26.0
             hit_y: if touch { 560.0 } else { 608.0 }, far_y: 140.0, lane_w: 108.0
             hud_x: if touch { 70.0 } else { 32.0 }, hud_y: 0.0
+            board_x: 780.0, board_y: 200.0, board_w: 400.0, board_gap: 38.0, board_size: 24.0
         }
     }
     // Spare height goes above and below the menu.
@@ -83,6 +90,7 @@ fn layout(g: Game) -> Layout {
         style_y: 326.0 + down, style_gap: 106.0, style_size: 42.0, diff_y: 786.0 + down, diff_gap: 215.0, diff_size: 38.0
         row_y: 350.0 + down, row_gap: 64.0, row_size: 32.0, row_right: 670.0, button_h: 104.0, button_size: 42.0
         hit_y: g.view_h - 290.0, far_y: 125.0, lane_w: 132.0, hud_x: 32.0, hud_y: 100.0
+        board_x: 50.0, board_y: 962.0 + down, board_w: 620.0, board_gap: 40.0, board_size: 28.0
     }
 }
 
@@ -101,10 +109,19 @@ fn buttons(g: Game) -> Vec<Button> {
     let h = l.button_h
     let mid = l.w / 2.0
     match g.screen {
-        MENU => if l.tall {
-            [Button { x: 50.0, y: l.diff_y + 70.0, w: 620.0, h, label: "PLAY", key: KEY_ENTER }]
-        } else {
-            [Button { x: l.left, y: 628.0, w: 160.0, h, label: "PLAY", key: KEY_ENTER }]
+        MENU => {
+            let play = if g.fixed == 1 { "PLAY ${code_text(code(g))}" } else { "PLAY" }
+            if l.tall {
+                [
+                    Button { x: 50.0, y: l.diff_y + 70.0, w: 300.0, h, label: play, key: KEY_ENTER }
+                    Button { x: 370.0, y: l.diff_y + 70.0, w: 300.0, h, label: "DAILY SONG", key: KEY_DAILY }
+                ]
+            } else {
+                [
+                    Button { x: l.left, y: 628.0, w: 170.0, h, label: play, key: KEY_ENTER }
+                    Button { x: l.left + 190.0, y: 628.0, w: 190.0, h, label: "DAILY SONG", key: KEY_DAILY }
+                ]
+            }
         }
         LOADING => [Button { x: mid - 130.0, y: l.h / 2.0 + 110.0, w: 260.0, h, label: "CANCEL", key: KEY_ESC }]
         // Upright, a camera may sit at the top middle, so this goes under the score.
@@ -120,10 +137,19 @@ fn buttons(g: Game) -> Vec<Button> {
         _ => {
             let y = l.row_y + l.row_gap * 5.0 + 60.0
             let w = (l.row_right - l.left - 30.0) / 2.0
-            [
-                Button { x: l.left, y, w, h, label: "NEW SONG", key: KEY_ENTER }
-                Button { x: l.left + w + 30.0, y, w, h, label: "MENU", key: KEY_QUIT }
-            ]
+            // Upright, these are shorter than the menu's, to leave room for the scores below.
+            let high: f32 = if l.tall { 84.0 } else { h }
+            let next = y + high + (if l.tall { 14.0 } else { 10.0 })
+            if g.naming == 1 {
+                [Button { x: l.left, y, w: w * 2.0 + 30.0, h: high, label: "SAVE SCORE", key: KEY_ENTER }]
+            } else {
+                [
+                    Button { x: l.left, y, w, h: high, label: "REPLAY", key: KEY_REPLAY }
+                    Button { x: l.left + w + 30.0, y, w, h: high, label: "NEW SONG", key: KEY_ENTER }
+                    Button { x: l.left, y: next, w, h: high, label: "SHARE", key: KEY_SHARE }
+                    Button { x: l.left + w + 30.0, y: next, w, h: high, label: "MENU", key: KEY_QUIT }
+                ]
+            }
         }
     }
 }
@@ -153,11 +179,22 @@ pub fn click(mut g: Game, x: f32, y: f32, t: f32, touch: bool) -> u32 {
     }
     if g.screen == PLAYING && touch { hold(mut g, tap_lane(g, x), t) }
     if g.screen == MENU {
+        let before = (g.style, g.diff)
         for i in 0..4 {
             if inside(x, y, l.left - 14.0, l.style_at(i) - l.style_size * 1.1, 600.0, l.style_gap) { g.style = i.to_u32() }
         }
         for i in 0..3 {
             if inside(x, y, l.diff_at(i) - 14.0, l.diff_y - l.diff_size * 1.2, l.diff_gap - 10.0, l.diff_size * 2.0) { g.diff = i.to_u32() }
+        }
+        if (g.style, g.diff) != before { g.fixed = 0 }
+    }
+    if g.naming == 1 {
+        for i in 0..3 {
+            let cell = name_cell(l, i)
+            if !inside(x, y, cell.0 - 55.0, cell.1 - 95.0, 110.0, 190.0) { continue }
+            // The top half of a letter moves on through the alphabet, the bottom half back.
+            g.name_at = i.to_u32()
+            g.name[i] = (g.name[i] + (if y < cell.1 { 1 } else { 25 })) % 26
         }
     }
     DO_NOTHING
@@ -217,7 +254,11 @@ fn lane_label(input: u32, lane: u64) -> str {
 fn draw_menu(g: Game, l: Layout, pulse: f32, wall: f32, mut p: Pen) {
     p.drop(CRIMSON, 1.0, l.left + 28.0, l.title_y - 28.0, 28.0 + pulse * 3.0)
     p.title(CRIMSON, 104.0, l.left + 72.0, l.title_y, "BLOOD BEATS")
-    p.say(BONE, 1.0, 22.0, l.left, l.title_y + 52.0, "every song is written the moment you press play.")
+    if g.fixed == 1 {
+        p.say(GOLD, 1.0, 22.0, l.left, l.title_y + 52.0, "song ${code_text(code(g))} from a link is ready. press play.")
+    } else {
+        p.say(BONE, 1.0, 22.0, l.left, l.title_y + 52.0, "every song is written the moment you press play.")
+    }
     for i in 0..4 {
         let y = l.style_at(i)
         if i.to_u32() == g.style {
@@ -240,7 +281,7 @@ fn draw_menu(g: Game, l: Layout, pulse: f32, wall: f32, mut p: Pen) {
         if touch { p.center(GREY, 1.0, 24.0, l.w / 2.0, l.diff_y + 230.0, how) } else { draw_keys(l.w / 2.0, l.diff_y + 225.0, mut p) }
         return
     }
-    if !touch { p.say(GREY, 1.0, 18.0, 270.0, 656.0, "enter to play. arrow keys to choose.") }
+    if !touch { p.say(GREY, 1.0, 18.0, l.left + 400.0, 656.0, "enter to play. t for today's song. arrows to choose.") }
     for i in 0..4 {
         let x = 850.0 + i.to_f32() * 100.0
         // Runs on the wall clock, not the beat, because the beat jumps back to its start.
@@ -420,9 +461,10 @@ fn draw_notes(g: Game, l: Layout, t: f32, rule: Rules, mut p: Pen) {
         let n = g.notes[i]
         let z = (n.t - t) / rule.approach_s
         if z > 1.0 { continue }
-        if t - n.t > 1.2 { break }
+        if t - n.t - n.hold > 1.2 { break }
         let lane = n.lane.to_u64()
         let color = LANE_COLORS[lane]
+        if n.hold > 0.0 { draw_hold(l, n, t, rule, i, multiplier(g.combo) - 1, mut p) }
         if n.state == PERFECT || n.state == GOOD {
             draw_splat(l, t - n.hit_t, i, color, l.track_x(n.lane.to_f32() + 0.5, 0.0), n.state == PERFECT, multiplier(g.combo) - 1, mut p)
             continue
@@ -438,6 +480,32 @@ fn draw_notes(g: Game, l: Layout, t: f32, rule: Rules, mut p: Pen) {
         }
         p.disc(INK, fade * 0.6, x, y + 8.0 * size, 40.0 * size, 0.35)
         p.drop(color, fade, x, y - 10.0 * size, 30.0 * size)
+    }
+}
+
+/// The stream behind a held note: bright while held, faint once missed or let go.
+fn draw_hold(l: Layout, n: Note, t: f32, rule: Rules, id: u64, heat: u32, mut p: Pen) {
+    let color = LANE_COLORS[n.lane.to_u64()]
+    let lane = n.lane.to_f32() + 0.5
+    if n.tail == HELD {
+        draw_splat(l, t - hold_end(n, rule), id + MAX_NOTES, color, l.track_x(lane, 0.0), true, heat, mut p)
+        return
+    }
+    let live = n.tail == HOLDING
+    // A held stream pours into the hit line. Any other scrolls past it.
+    let head: f32 = if live { 0.0 } else { std.f32.max((n.t - t) / rule.approach_s, -0.2) }
+    let tail = std.f32.min((n.t + n.hold - t) / rule.approach_s, 1.0)
+    if tail <= head { return }
+    let alpha: f32 = if live { 0.95 } else if n.state == PENDING { 0.6 } else { 0.15 }
+    let a = 13.0 * near(head)
+    let b = 13.0 * near(tail)
+    let x = l.track_x(lane, head)
+    let far = l.track_x(lane, tail)
+    p.poly(color, alpha, [x - a, l.track_y(head), x + a, l.track_y(head), far + b, l.track_y(tail), far - b, l.track_y(tail)])
+    p.disc(color, alpha, far, l.track_y(tail), b, 0.4)
+    if live {
+        p.glow(color, 0.7, x, l.hit_y, 90.0)
+        p.disc(BONE, 0.8, x, l.hit_y, 22.0, 0.42)
     }
 }
 
@@ -520,13 +588,68 @@ fn draw_results(g: Game, l: Layout, mut p: Pen) {
         p.rect(BONE, 0.10, l.left, y + 14.0, l.row_right - l.left, 1.0)
     }
     if !failed {
-        let x: f32 = if l.tall { 590.0 } else { 900.0 }
-        let y: f32 = if l.tall { l.title_y + 10.0 } else { 430.0 }
-        let r: f32 = if l.tall { 74.0 } else { 150.0 }
+        let x: f32 = if l.tall { 590.0 } else { 630.0 }
+        let y: f32 = if l.tall { l.title_y + 10.0 } else { 370.0 }
+        let r: f32 = if l.tall { 74.0 } else { 100.0 }
         p.glow(CRIMSON, 0.35, x, y - r * 0.2, r * 2.1)
         p.drop(CRIMSON, 1.0, x, y, r)
         p.center(INK, 1.0, r * 1.26, x, y + r * 0.43, grade(acc))
     }
+    if g.naming == 1 { draw_naming(g, l, mut p) } else { draw_board(g, l, mut p) }
+}
+
+/// The song's top ten, with the player's own row picked out.
+fn draw_board(g: Game, l: Layout, mut p: Pen) {
+    let x = l.board_x
+    let y = l.board_y
+    let size = l.board_size
+    p.tag(CRIMSON, 1.0, size, x + 8.0, y, "TOP SCORES")
+    p.say(GREY, 1.0, 18.0, x + text_width("TOP SCORES", size) + 34.0, y, if is_daily(g) { "today's song" } else { "song ${code_text(code(g))}" })
+    let first = y + l.board_gap + 8.0
+    // Short screens show as many rows as fit. A place that is not on show is told beside the title.
+    let fits = (std.f32.max(0.0, l.h - 14.0 - first) / l.board_gap).to_u32() + 1
+    let shown = std.num.min(g.rows, fits)
+    if g.rank > shown { p.right(GOLD, 1.0, 18.0, x + l.board_w, y, "you are #${g.rank}") }
+    if g.board != BOARD_READY || g.rows == 0 {
+        let note = match g.board {
+            BOARD_WAIT => "fetching scores..."
+            BOARD_NONE => "the scores can't be reached right now."
+            _ => "no scores yet. clear the song to be first."
+        }
+        p.say(GREY, 1.0, 20.0, x, first, note)
+        return
+    }
+    for i in 0..shown.to_u64() {
+        let row = first + i.to_f32() * l.board_gap
+        let color = if i.to_u32() + 1 == g.rank { GOLD } else { BONE }
+        p.say(GREY, 1.0, size, x, row, "${i + 1}")
+        p.say(color, 1.0, size, x + size * 2.0, row, name_text(g.row_name[i]))
+        p.right(color, 1.0, size, x + l.board_w, row, with_commas(g.row_score[i]))
+    }
+}
+
+/// Where letter `i` of the initials sits: its middle, across and down.
+fn name_cell(l: Layout, i: u64) -> (f32, f32) {
+    // Upright, the letters take the place of the second row of buttons.
+    let top = if l.tall { l.board_y - 134.0 } else { l.board_y }
+    (l.board_x + l.board_w / 2.0 + (i.to_f32() - 1.0) * 120.0, top + 130.0)
+}
+
+/// Asks for three initials before a first score goes on the board.
+fn draw_naming(g: Game, l: Layout, mut p: Pen) {
+    let mid = name_cell(l, 1)
+    p.center(BONE, 1.0, 22.0, mid.0, mid.1 - 106.0, "your initials, for the top scores")
+    for i in 0..3 {
+        let c = name_cell(l, i)
+        let on = i.to_u32() == g.name_at
+        let color = if on { BONE } else { GREY }
+        p.poly(color, 1.0, [c.0, c.1 - 78.0, c.0 + 16.0, c.1 - 58.0, c.0 - 16.0, c.1 - 58.0])
+        p.center(color, 1.0, 76.0, c.0, c.1 + 26.0, letter(g.name[i]))
+        if on { p.torn(CRIMSON, 1.0, c.0 - 34.0, c.1 + 36.0, 68.0, 6.0, i + 60) }
+        p.poly(color, 1.0, [c.0 - 16.0, c.1 + 58.0, c.0 + 16.0, c.1 + 58.0, c.0, c.1 + 78.0])
+    }
+    let how = if g.input == TOUCH { "tap above or below a letter" } else { "type them, or use the arrows. enter saves." }
+    p.center(GREY, 1.0, 18.0, mid.0, mid.1 + 110.0, how)
 }
 
 fn with_commas(n: u32) -> str {
