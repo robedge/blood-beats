@@ -1,0 +1,105 @@
+namespace beats
+
+const TAIL_NS: u64 = 2_500_000_000
+
+/// Room for the longest song plus its tail, in interleaved stereo samples.
+pub const MAX_SAMPLES: u64 = 9_600_000
+
+/// Turns a song into instruments for Blood's audio studio.
+pub fn arrange(song: Song) -> audio.Score {
+    let step_ns = song.step_s() * 1.0e9
+    let song_ns = (song.length_s() * 1.0e9).to_u64()
+    let sc = audio.Score.new(audio.Groove.straight(song.bpm), song.key, song_ns + TAIL_NS)
+    sc.tail_fade(song_ns)
+    match song.style {
+        METAL => {
+            sc.grit_fx(audio.GritSpec { bits: 16.0, downsample: 1.0, drive: 0.75, chorus_mix: 0.12 })
+            sc.sidechain_pump_db(-2.0)
+        }
+        CHIPTUNE => {
+            sc.grit_fx(audio.GritSpec { bits: 9.0, downsample: 2.0, drive: 0.1, chorus_mix: 0.0 })
+            sc.sidechain_pump_db(-1.0)
+        }
+        DRUM_BASS => sc.sidechain_pump_db(-5.0)
+        _ => sc.sidechain_pump_db(-6.0)
+    }
+    for e in song.evs {
+        // Times come from the step number each time, so rounding never adds up.
+        let at = (e.step.to_f64() * step_ns).to_u64()
+        let dur = (e.len.to_f64() * step_ns * 0.92).to_u64()
+        if song.style == CHIPTUNE { chip_part(mut sc, e, at, dur) } else { band_part(mut sc, song.style, e, at, dur) }
+    }
+    sc
+}
+
+fn chip_part(mut sc: audio.Score, e: Ev, at_ns: u64, dur_ns: u64) {
+    let midi = e.midi.to_f32()
+    let drum = audio.ChipSpec { at_ns, wave: .Noise, sustain: 0.0, room: 0.02 }
+    match e.part {
+        .Kick => sc.chip_note(audio.ChipSpec { dur_ns: 110_000_000, midi: 50.0, vel: 1.0, wave: .Triangle, decay_ms: 100.0, glide_st: -26.0, glide_ms: 80.0, ..drum })
+        .Snare => sc.chip_note(audio.ChipSpec { dur_ns: 120_000_000, midi: 78.0, vel: e.vel * 0.7, decay_ms: 100.0, ..drum })
+        .Hat => sc.chip_note(audio.ChipSpec { dur_ns: 30_000_000, midi: 108.0, vel: e.vel * 0.4, decay_ms: 25.0, ..drum })
+        .OpenHat => sc.chip_note(audio.ChipSpec { dur_ns: 110_000_000, midi: 108.0, vel: e.vel * 0.4, decay_ms: 100.0, ..drum })
+        .Crash => sc.chip_note(audio.ChipSpec { dur_ns: 600_000_000, midi: 96.0, vel: e.vel * 0.5, decay_ms: 550.0, ..drum })
+        .Bass => sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: 0.6, wave: .Triangle, room: 0.0 })
+        .Lead => sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: 0.62, duty: .Duty25, decay_ms: 400.0, sustain: 0.6, room: 0.15 })
+        .Arp => sc.chip_note(audio.ChipSpec { at_ns, dur_ns: dur_ns / 2, midi, vel: 0.22, pan: 0.35, duty: .Duty12 })
+        .Pad => sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: 0.12, pan: -0.3, duty: .Duty50 })
+    }
+}
+
+fn band_part(mut sc: audio.Score, style: u32, e: Ev, at_ns: u64, dur_ns: u64) {
+    let midi = e.midi.to_f32()
+    match e.part {
+        .Kick => {
+            sc.drum_hit(audio.DrumSpec { at_ns, role: .Kick, vel: e.vel })
+            sc.sidechain_pulse_ns(at_ns, 0.7)
+        }
+        .Snare => {
+            sc.drum_hit(audio.DrumSpec { at_ns, role: .Clap, vel: e.vel, pan: .Some(0.0) })
+            sc.drum_hit(audio.DrumSpec { at_ns, role: .Rim, vel: e.vel * 0.7, pitch_st: -7.0, pan: .Some(0.0) })
+        }
+        .Hat => sc.drum_hit(audio.DrumSpec { at_ns, role: .ClosedHat, vel: std.f32.min(1.0, e.vel * 2.0) })
+        .OpenHat => sc.drum_hit(audio.DrumSpec { at_ns, role: .OpenHat, vel: std.f32.min(1.0, e.vel * 2.0) })
+        .Crash => sc.boom(audio.BoomSpec { at_ns, vel: e.vel, decay_ms: 500.0 })
+        .Bass => sc.reese_note(audio.ReeseSpec { at_ns, dur_ns, midi, vel: e.vel * 0.5, tone: bass_tone(style) })
+        .Lead => lead(mut sc, style, midi, e.vel, at_ns, dur_ns)
+        .Arp => sc.glass(audio.GlassSpec { at_ns, midi, vel: e.vel * 1.3, pan: if e.step % 4 == 0 { -0.4 } else { 0.4 }, decay_mul: 0.6 })
+        .Pad => sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: if style == METAL { 0.05 } else { 0.10 }, pan: (midi % 3.0 - 1.0) * 0.5, duty: .Duty50, attack_ms: 180.0, release_ms: 260.0, room: 0.5 })
+    }
+}
+
+fn bass_tone(style: u32) -> audio.ReeseTone {
+    match style {
+        METAL => audio.ReeseTone { cutoff_hz: 1500.0, resonance: 0.2, grit: 0.9, detune_cents: 9.0, interval_st: 7.0, pair_b_mix: 0.6, reese_mix: 0.9, sub_mix: 0.7 }
+        DRUM_BASS => audio.ReeseTone { cutoff_hz: 700.0, resonance: 0.45, grit: 0.6, detune_cents: 24.0, reese_mix: 0.85 }
+        _ => audio.ReeseTone { cutoff_hz: 620.0, resonance: 0.35, grit: 0.15, detune_cents: 10.0, reese_mix: 0.7 }
+    }
+}
+
+fn lead(mut sc: audio.Score, style: u32, midi: f32, vel: f32, at_ns: u64, dur_ns: u64) {
+    match style {
+        METAL => {
+            // A power chord: root and fifth, as a picked string under a held tone.
+            sc.string_pluck(audio.PluckSpec { at_ns, midi, vel, pan: -0.4, damping: 0.15, bright: 0.95, room: 0.15 })
+            sc.string_pluck(audio.PluckSpec { at_ns, midi: midi + 7.0, vel: vel * 0.8, pan: 0.4, damping: 0.15, bright: 0.95, room: 0.15 })
+            sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: vel * 0.26, duty: .Duty50, decay_ms: 500.0, sustain: 0.6, room: 0.2 })
+        }
+        DRUM_BASS => {
+            sc.glass(audio.GlassSpec { at_ns, midi, vel: vel * 0.85 })
+            sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: vel * 0.3, wave: .Triangle, release_ms: 120.0, room: 0.4 })
+        }
+        _ => {
+            sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi, vel: vel * 0.42, pan: -0.15, duty: .Duty25, attack_ms: 4.0, release_ms: 160.0, room: 0.45 })
+            sc.chip_note(audio.ChipSpec { at_ns, dur_ns, midi: midi + 0.09, vel: vel * 0.36, pan: 0.15, duty: .Duty50, attack_ms: 4.0, release_ms: 160.0, room: 0.45 })
+        }
+    }
+}
+
+/// Renders the whole song as 48 kHz interleaved stereo and returns the sample count.
+pub fn render(song: Song, mut out: [f32]) -> u64 {
+    let buf = arrange(song).bounce(audio.KitBank.empty())
+    let n = std.num.min(buf.samples.len(), out.len())
+    for i in 0..n { out[i] = buf.samples[i] }
+    n
+}

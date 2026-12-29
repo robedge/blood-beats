@@ -1,0 +1,256 @@
+namespace beats
+
+fn new_game(diff: u32, notes: [(f32, u32)]) -> Game {
+    let g = Game {
+        screen: PLAYING, style: 0, diff, count: notes.len().to_u32(), next: 0, score: 0, combo: 0, best: 0
+        perfect: 0, good: 0, miss: 0, verdict: 0, verdict_t: 0.0, health: 0.7, end_t: 1000.0, beat_s: 0.5, bpm: 120.0
+        press_t: [0.0; 4], held: [0; 4], notes: [Note { t: 0.0, hit_t: 0.0, lane: 0, state: PENDING }; 1024]
+        input: LETTERS, view_w: 1280.0, view_h: 720.0
+        streak: 0, streak_t: 0.0, streak_lost: 0
+    }
+    for i in 0..notes.len() { g.notes[i] = Note { t: notes[i].0, hit_t: 0.0, lane: notes[i].1, state: PENDING } }
+    g
+}
+
+test "timing windows follow the difficulty" {
+    // Late by 45 ms: perfect on easy and medium, good on hard. Late by 100 ms: a stray on hard.
+    let cases: [(u32, f32, u32); 6] = [(EASY, 0.045, PERFECT), (MEDIUM, 0.045, PERFECT), (HARD, 0.045, GOOD), (EASY, 0.10, GOOD), (MEDIUM, 0.10, GOOD), (HARD, 0.10, STRAY)]
+    for c in cases {
+        let g = new_game(c.0, [(5.0, 2)])
+        press(mut g, 2, 5.0 + c.1)
+        assert g.verdict == c.2
+    }
+}
+
+test "combo raises the multiplier to four and a stray key resets it" {
+    let notes: Vec<(f32, u32)> = []
+    for i in 0..40 { notes.push((i.to_f32(), 1)) }
+    let g = new_game(EASY, notes)
+    for i in 0..40 { press(mut g, 1, i.to_f32()) }
+    // Combo 1-9 is x1, 10-19 x2, 20-29 x3, 30-40 x4.
+    assert g.score == 900 + 2000 + 3000 + 4400
+    assert g.combo == 40 && g.best == 40 && multiplier(400) == 4
+    press(mut g, 1, 60.0)
+    assert g.combo == 0 && g.best == 40 && g.verdict == STRAY
+}
+
+test "the earlier of two close notes is judged first" {
+    let g = new_game(EASY, [(5.0, 0), (5.1, 0)])
+    press(mut g, 0, 5.06)
+    assert g.notes[0].state == PERFECT && g.notes[1].state == PENDING
+    press(mut g, 0, 5.1)
+    assert g.notes[1].state == PERFECT
+}
+
+test "a key in the wrong lane, or before the song, hits nothing" {
+    let g = new_game(EASY, [(5.0, 0)])
+    press(mut g, 3, 5.0)
+    press(mut g, 0, -2.0)
+    assert g.notes[0].state == PENDING && g.score == 0
+}
+
+test "missed notes drain health until the song stops" {
+    let notes: Vec<(f32, u32)> = []
+    for i in 0..30 { notes.push((i.to_f32(), 1)) }
+    let g = new_game(HARD, notes)
+    assert tick(mut g, 0.05) == DO_NOTHING && g.miss == 0
+    assert tick(mut g, 5.5) == DO_NOTHING && g.miss == 6 && g.combo == 0
+    assert tick(mut g, 29.5) == DO_STOP && g.screen == FAILED && g.health == 0.0
+}
+
+test "a loaded song plays to the results screen" {
+    let g = new_game(MEDIUM, [])
+    g.style = METAL
+    load(mut g, 77)
+    assert g.screen == LOADING && g.count > 100
+    g.screen = PLAYING
+    for i in 0..g.count.to_u64() {
+        let n = g.notes[i]
+        let _ = tick(mut g, n.t)
+        press(mut g, n.lane, n.t)
+    }
+    let _ = tick(mut g, g.end_t + 1.0)
+    assert g.screen == DONE && g.miss == 0 && g.perfect == g.count
+    assert accuracy(g) == 1.0 && grade(accuracy(g)) == "S"
+}
+
+test "menu keys choose and wrap, escape pauses and resumes" {
+    let g = new_game(EASY, [])
+    g.screen = MENU
+    let _ = key_down(mut g, KEY_LEFT, 0.0)
+    let _ = key_down(mut g, 2, 0.0)
+    assert g.diff == HARD && g.style == CHIPTUNE
+    assert key_down(mut g, KEY_ENTER, 0.0) == DO_LOAD
+    g.screen = PLAYING
+    assert key_down(mut g, KEY_ESC, 0.0) == DO_PAUSE && g.screen == PAUSED
+    assert key_down(mut g, KEY_ESC, 0.0) == DO_RESUME && g.screen == PLAYING
+    let _ = key_down(mut g, KEY_ESC, 0.0)
+    assert key_down(mut g, KEY_QUIT, 0.0) == DO_STOP && g.screen == MENU
+}
+
+test "grades" {
+    assert grade(0.95) == "S" && grade(0.9) == "A" && grade(0.8) == "B" && grade(0.6) == "C" && grade(0.1) == "D"
+}
+
+test "letters and arrows play the same lanes" {
+    let arrows: [u32; 4] = [KEY_LEFT, KEY_DOWN, KEY_UP, KEY_RIGHT]
+    for lane in 0..4 {
+        for key in [lane.to_u32(), arrows[lane]] {
+            let g = new_game(EASY, [(5.0, lane.to_u32())])
+            let _ = key_down(mut g, key, 5.0)
+            assert g.perfect == 1 && g.held[lane] == 1
+            assert g.input == (if key < LANES { LETTERS } else { ARROWS })
+            release(mut g, lane_of(key))
+            assert g.held[lane] == 0
+        }
+    }
+    assert lane_of(KEY_ENTER) == LANES && lane_of(KEY_QUIT) == LANES
+}
+
+test "taps play the lane under the finger on phones held either way" {
+    for size in [(720.0f32, 1280.0f32), (1280.0f32, 720.0f32)] {
+        for lane in 0..4 {
+            let g = new_game(EASY, [(5.0, lane.to_u32())])
+            g.view_w = size.0
+            g.view_h = size.1
+            let x = size.0 * (lane.to_f32() + 0.5) / 4.0
+            assert click(mut g, x, size.1 - 60.0, 5.0, true) == DO_NOTHING
+            assert g.perfect == 1 && g.input == TOUCH
+            release(mut g, tap_lane(g, x))
+            assert g.held[lane] == 0
+        }
+        // A finger past the edge still counts as the outer lane.
+        let g = new_game(EASY, [])
+        g.view_w = size.0
+        g.view_h = size.1
+        assert tap_lane(g, -40.0) == 0 && tap_lane(g, size.0 + 40.0) == 3
+    }
+}
+
+test "a mouse click on the track does not play a lane" {
+    let g = new_game(EASY, [(5.0, 0)])
+    assert click(mut g, 100.0, 600.0, 5.0, false) == DO_NOTHING
+    assert g.perfect == 0 && g.verdict == PENDING
+}
+
+test "every button works, and fits on every shape of screen" {
+    for size in [(1280.0f32, 720.0f32), (1800.0f32, 720.0f32), (720.0f32, 1100.0f32), (720.0f32, 1800.0f32)] {
+        for screen in 0u32..6 {
+            let g = new_game(EASY, [])
+            g.view_w = size.0
+            g.view_h = size.1
+            g.screen = screen
+            let all = buttons(g)
+            assert all.len() > 0
+            for b in all {
+                assert b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= size.0 && b.y + b.h <= size.1
+                g.screen = screen
+                assert click(mut g, b.x + b.w / 2.0, b.y + b.h / 2.0, 0.0, true) != DO_NOTHING
+            }
+        }
+    }
+}
+
+test "the menu and loading screens name every key, except on touch screens" {
+    for size in [(1280.0f32, 720.0f32), (720.0f32, 1100.0f32)] {
+        for screen in [MENU, LOADING] {
+            for input in [LETTERS, ARROWS, TOUCH] {
+                let g = new_game(EASY, [])
+                g.view_w = size.0
+                g.view_h = size.1
+                g.screen = screen
+                g.input = input
+                let pen = Pen.new()
+                draw(g, 0.0, 0.0, mut pen)
+                assert pen.text.to_str()?.contains("D←F↓J↑K→") == (input != TOUCH)
+            }
+        }
+    }
+}
+
+test "using a mouse after a finger brings the key names back" {
+    let g = new_game(EASY, [])
+    g.screen = MENU
+    let _ = click(mut g, 0.0, 0.0, 0.0, true)
+    assert g.input == TOUCH
+    let _ = click(mut g, 0.0, 0.0, 0.0, false)
+    assert g.input == LETTERS
+}
+
+fn text_at(g: Game, t: f32) -> str fails { std.Malformed } {
+    let pen = Pen.new()
+    draw(g, t, t, mut pen)
+    pen.text.to_str()?
+}
+
+test "streaks are cheered at each multiplier, then every fifty" {
+    let notes: Vec<(f32, u32)> = []
+    for i in 0..110 { notes.push((i.to_f32() * 2.0, 1)) }
+    let g = new_game(EASY, notes)
+    let cheers: Vec<u32> = []
+    for i in 0..110 {
+        let t = i.to_f32() * 2.0
+        press(mut g, 1, t)
+        if g.streak > 0 && g.streak_t == t {
+            cheers.push(g.streak)
+            assert text_at(g, t + 0.1)?.contains("${g.streak} STREAK")
+            assert !text_at(g, t + 1.5)?.contains("STREAK")
+        }
+    }
+    assert cheers == [10, 20, 30, 50, 100]
+}
+
+test "losing a streak is called out only once it was worth something" {
+    for size in [9u64, 10] {
+        for stray in [true, false] {
+            let notes: Vec<(f32, u32)> = []
+            for i in 0..=size { notes.push((i.to_f32(), 1)) }
+            let g = new_game(EASY, notes)
+            for i in 0..size { press(mut g, 1, i.to_f32()) }
+            let t = size.to_f32() + 0.5
+            if stray { press(mut g, 3, t) } else { let _ = tick(mut g, t) }
+            assert g.combo == 0
+            assert (g.streak_lost == 1) == (size == 10)
+            assert text_at(g, t + 0.1)?.contains("streak_lost(10)") == (size == 10)
+        }
+    }
+}
+
+test "the track gets busier as the multiplier climbs" {
+    let g = new_game(EASY, [])
+    let before: u64 = 0
+    for combo in [0u32, 10, 20, 30] {
+        g.combo = combo
+        let pen = Pen.new()
+        draw(g, 5.0, 5.0, mut pen)
+        assert pen.ops.len() > before
+        before = pen.ops.len()
+    }
+}
+
+test "the count-in keeps the song's tempo and ends on the first beat" {
+    // Fast songs count every second beat, so each number can be read.
+    for tempo in [(0.6f32, 0.6f32), (0.35f32, 0.7f32)] {
+        let g = new_game(EASY, [])
+        g.beat_s = tempo.0
+        let every = tempo.1
+        assert std.f32.abs(count_in_s(g) - every) < 0.001
+        assert count_in(g, -3.0 * every - 0.01) == 0
+        for left in 1u32..=3 {
+            assert count_in(g, 0.01 - left.to_f32() * every) == left
+            assert count_in(g, -0.01 - (left - 1).to_f32() * every) == left
+        }
+        assert count_in(g, 0.0) == 0
+    }
+}
+
+test "the count-in fits in the page's three second lead" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let g = new_game(EASY, [])
+            g.style = style
+            load(mut g, seed)
+            assert count_in_s(g) * 3.0 < 2.9
+        }
+    }
+}

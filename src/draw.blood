@@ -1,0 +1,544 @@
+namespace beats
+
+const DEPTH: f32 = 2.6
+
+const STYLE_NAMES: [str; 4] = ["SYNTHWAVE", "METAL", "DRUM & BASS", "CHIPTUNE"]
+const STYLE_NOTES: [str; 4] = ["neon pulse, 94-114 bpm", "riffs and double kick, 150-178 bpm", "broken beats, 170-177 bpm", "8-bit melodies, 128-156 bpm"]
+const DIFF_NAMES: [str; 3] = ["EASY", "MEDIUM", "HARD"]
+const LETTER_KEYS: [str; 4] = ["D", "F", "J", "K"]
+const ARROW_KEYS: [str; 4] = ["←", "↓", "↑", "→"]
+const LANE_COLORS: [u32; 4] = [CRIMSON, BONE, GOLD, HOT]
+
+/// Lines from this game's own source, for the walls beside the track.
+const CODE: [str; 24] = [
+    "pub fn compose(style, seed) -> Song {"
+    "    let rng = hash_event_seed(seed, style, 0)"
+    "    let range = bpm_range(style)"
+    "    let key = pick_key(mut rng, style)"
+    "    let verse = write_theme(mut rng, style)"
+    "    let chorus = write_theme(mut rng, style)"
+    "    for phrase in 0..phrases {"
+    "        let section = section_at(phrase)"
+    "        write_phrase(mut evs, mut rng, theme)"
+    "    }"
+    "    evs.sort_by { a, b => a.step.cmp(b.step) }"
+    "}"
+    ""
+    "@repr(C) @derive(Copy)"
+    "pub struct Note {"
+    "    pub t: f32"
+    "    pub lane: u32"
+    "    pub state: u32"
+    "}"
+    ""
+    "test \"grades\" {"
+    "    assert grade(0.95) == \"S\""
+    "}"
+    ""
+]
+
+/// Where things go. Wide screens and upright phones differ only in these numbers.
+struct Layout {
+    w: f32
+    h: f32
+    tall: bool
+    left: f32
+    title_y: f32
+    style_y: f32
+    style_gap: f32
+    style_size: f32
+    diff_y: f32
+    diff_gap: f32
+    diff_size: f32
+    row_y: f32
+    row_gap: f32
+    row_size: f32
+    row_right: f32
+    button_h: f32
+    button_size: f32
+    /// The hit line, the track's far end and the width of a lane at the hit line.
+    hit_y: f32
+    far_y: f32
+    lane_w: f32
+    /// Where the score and health go. On phones they stay clear of the clock, the camera and round corners.
+    hud_x: f32
+    hud_y: f32
+}
+
+fn layout(g: Game) -> Layout {
+    if g.view_h <= g.view_w {
+        let touch = g.input == TOUCH
+        return Layout {
+            w: g.view_w, h: 720.0, tall: false, left: if touch { 130.0 } else { 84.0 }, title_y: 170.0
+            style_y: 296.0, style_gap: 56.0, style_size: 34.0, diff_y: 558.0, diff_gap: 150.0, diff_size: 26.0
+            row_y: 318.0, row_gap: 44.0, row_size: 26.0, row_right: 480.0, button_h: 44.0, button_size: 26.0
+            hit_y: if touch { 560.0 } else { 608.0 }, far_y: 140.0, lane_w: 108.0
+            hud_x: if touch { 70.0 } else { 32.0 }, hud_y: 0.0
+        }
+    }
+    // Spare height goes above and below the menu.
+    let down = std.f32.max(0.0, g.view_h - 1100.0) * 0.4
+    Layout {
+        w: 720.0, h: g.view_h, tall: true, left: 50.0, title_y: 170.0 + down
+        style_y: 326.0 + down, style_gap: 106.0, style_size: 42.0, diff_y: 786.0 + down, diff_gap: 215.0, diff_size: 38.0
+        row_y: 350.0 + down, row_gap: 64.0, row_size: 32.0, row_right: 670.0, button_h: 104.0, button_size: 42.0
+        hit_y: g.view_h - 290.0, far_y: 125.0, lane_w: 132.0, hud_x: 32.0, hud_y: 100.0
+    }
+}
+
+/// Something to press. `key` is the key it stands for.
+struct Button {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    label: str
+    key: u32
+}
+
+fn buttons(g: Game) -> Vec<Button> {
+    let l = layout(g)
+    let h = l.button_h
+    let mid = l.w / 2.0
+    match g.screen {
+        MENU => if l.tall {
+            [Button { x: 50.0, y: l.diff_y + 70.0, w: 620.0, h, label: "PLAY", key: KEY_ENTER }]
+        } else {
+            [Button { x: l.left, y: 628.0, w: 160.0, h, label: "PLAY", key: KEY_ENTER }]
+        }
+        LOADING => [Button { x: mid - 130.0, y: l.h / 2.0 + 110.0, w: 260.0, h, label: "CANCEL", key: KEY_ESC }]
+        // Upright, a camera may sit at the top middle, so this goes under the score.
+        PLAYING => if l.tall {
+            [Button { x: l.w - 104.0, y: 292.0, w: 80.0, h: 80.0, label: "II", key: KEY_ESC }]
+        } else {
+            [Button { x: mid - 40.0, y: 22.0, w: 80.0, h: 50.0, label: "II", key: KEY_ESC }]
+        }
+        PAUSED => [
+            Button { x: mid - 300.0, y: l.h / 2.0 + 60.0, w: 280.0, h, label: "RESUME", key: KEY_ENTER }
+            Button { x: mid + 20.0, y: l.h / 2.0 + 60.0, w: 280.0, h, label: "QUIT", key: KEY_QUIT }
+        ]
+        _ => {
+            let y = l.row_y + l.row_gap * 5.0 + 60.0
+            let w = (l.row_right - l.left - 30.0) / 2.0
+            [
+                Button { x: l.left, y, w, h, label: "NEW SONG", key: KEY_ENTER }
+                Button { x: l.left + w + 30.0, y, w, h, label: "MENU", key: KEY_QUIT }
+            ]
+        }
+    }
+}
+
+fn inside(x: f32, y: f32, left: f32, top: f32, w: f32, h: f32) -> bool {
+    x >= left && x <= left + w && y >= top && y <= top + h
+}
+
+fn Layout.style_at(l: Layout, i: u64) -> f32 { l.style_y + i.to_f32() * l.style_gap }
+
+fn Layout.diff_at(l: Layout, i: u64) -> f32 { l.left + i.to_f32() * l.diff_gap }
+
+/// The screen is four columns to a finger, so there is no small target to miss.
+pub fn tap_lane(g: Game, x: f32) -> u32 {
+    std.num.clamp(x * 4.0 / layout(g).w, 0.0, 3.0).to_u32()
+}
+
+/// A click or tap on the stage. Returns what the page must do.
+pub fn click(mut g: Game, x: f32, y: f32, t: f32, touch: bool) -> u32 {
+    // A mouse means a desktop, so bring the key names back.
+    if touch { g.input = TOUCH } else if g.input == TOUCH { g.input = LETTERS }
+    let l = layout(g)
+    // Fingers are less exact than a mouse.
+    let slack: f32 = if touch { 14.0 } else { 0.0 }
+    for b in buttons(g) {
+        if inside(x, y, b.x - slack, b.y - slack, b.w + slack * 2.0, b.h + slack * 2.0) { return key_down(mut g, b.key, t) }
+    }
+    if g.screen == PLAYING && touch { hold(mut g, tap_lane(g, x), t) }
+    if g.screen == MENU {
+        for i in 0..4 {
+            if inside(x, y, l.left - 14.0, l.style_at(i) - l.style_size * 1.1, 600.0, l.style_gap) { g.style = i.to_u32() }
+        }
+        for i in 0..3 {
+            if inside(x, y, l.diff_at(i) - 14.0, l.diff_y - l.diff_size * 1.2, l.diff_gap - 10.0, l.diff_size * 2.0) { g.diff = i.to_u32() }
+        }
+    }
+    DO_NOTHING
+}
+
+/// Draws one frame. `t` is song time, `wall` keeps moving on every screen.
+pub fn draw(g: Game, t: f32, wall: f32, mut p: Pen) {
+    let l = layout(g)
+    // How strongly the beat is felt right now, from 1 fading to 0.
+    let playing = g.screen == PLAYING
+    let beat_s: f32 = if playing { g.beat_s } else { 0.9 }
+    let clock = if playing { std.f32.max(t, 0.0) } else { wall }
+    // Unlike the scenery, the beat already runs during the count-in.
+    let beats = (if playing { t } else { wall }) / beat_s
+    let pulse = 1.0 - (beats - std.f32.floor(beats))
+    p.rect(INK, 1.0, 0.0, 0.0, l.w, l.h)
+    p.glow(CRIMSON, 0.10 + pulse * 0.08, l.w / 2.0, 60.0, 760.0)
+    match g.screen {
+        MENU => draw_menu(g, l, pulse, wall, mut p)
+        LOADING => draw_loading(g, l, wall, mut p)
+        PLAYING => {
+            draw_code(l, clock, g.beat_s, pulse, mut p)
+            draw_track(g, l, t, pulse, mut p)
+            draw_hud(g, l, t, mut p)
+        }
+        PAUSED => {
+            draw_track(g, l, t, 0.0, mut p)
+            draw_hud(g, l, t, mut p)
+            // Taller and wider than the stage, to cover the track in windows of any shape.
+            p.rect(INK, 0.78, -2000.0, -2000.0, 5280.0, 5600.0)
+            p.center(BONE, 1.0, 54.0, l.w / 2.0, l.h / 2.0 - 30.0, "PAUSED")
+            if g.input != TOUCH { p.center(GREY, 1.0, 20.0, l.w / 2.0, l.h / 2.0 + 14.0, "esc to resume, q to quit") }
+        }
+        _ => draw_results(g, l, mut p)
+    }
+    for b in buttons(g) {
+        if playing {
+            // Two plain bars: a pause sign that stays out of the way.
+            p.rect(GREY, 1.0, b.x + b.w / 2.0 - 13.0, b.y + b.h / 2.0 - 16.0, 9.0, 32.0)
+            p.rect(GREY, 1.0, b.x + b.w / 2.0 + 4.0, b.y + b.h / 2.0 - 16.0, 9.0, 32.0)
+            continue
+        }
+        p.torn(CRIMSON, 1.0, b.x, b.y, b.w, b.h, b.label.len())
+        p.center(INK, 1.0, l.button_size, b.x + b.w / 2.0, b.y + b.h / 2.0 + l.button_size * 0.35, b.label)
+    }
+}
+
+/// The name on a lane, for whichever controls the player last used.
+fn lane_label(input: u32, lane: u64) -> str {
+    match input {
+        LETTERS => LETTER_KEYS[lane].clone()
+        ARROWS => ARROW_KEYS[lane].clone()
+        _ => ""
+    }
+}
+
+fn draw_menu(g: Game, l: Layout, pulse: f32, wall: f32, mut p: Pen) {
+    p.drop(CRIMSON, 1.0, l.left + 28.0, l.title_y - 28.0, 28.0 + pulse * 3.0)
+    p.title(CRIMSON, 104.0, l.left + 72.0, l.title_y, "BLOOD BEATS")
+    p.say(BONE, 1.0, 22.0, l.left, l.title_y + 52.0, "every song is written the moment you press play.")
+    for i in 0..4 {
+        let y = l.style_at(i)
+        if i.to_u32() == g.style {
+            p.tag(CRIMSON, 1.0, l.style_size, l.left, y, STYLE_NAMES[i])
+            if l.tall { p.say(BONE, 1.0, 22.0, l.left, y + 38.0, STYLE_NOTES[i]) } else { p.say(BONE, 1.0, 20.0, l.left + 246.0, y - 4.0, STYLE_NOTES[i]) }
+        } else {
+            p.say(GREY, 1.0, l.style_size, l.left, y, STYLE_NAMES[i])
+        }
+    }
+    for i in 0..3 {
+        let on = i.to_u32() == g.diff
+        let x = l.diff_at(i)
+        let wide = text_width(DIFF_NAMES[i], l.diff_size)
+        p.say(if on { BONE } else { GREY }, 1.0, l.diff_size, x, l.diff_y, DIFF_NAMES[i])
+        if on { p.torn(CRIMSON, 1.0, x, l.diff_y + 10.0, wide, 5.0, i + 5) } else { p.rect(GREY, 0.5, x, l.diff_y + 11.0, wide, 1.0) }
+    }
+    let touch = g.input == TOUCH
+    let how = if touch { "tap a lane as each drop lands" } else { "play with d f j k or the arrow keys" }
+    if l.tall {
+        if touch { p.center(GREY, 1.0, 24.0, l.w / 2.0, l.diff_y + 230.0, how) } else { draw_keys(l.w / 2.0, l.diff_y + 225.0, mut p) }
+        return
+    }
+    if !touch { p.say(GREY, 1.0, 18.0, 270.0, 656.0, "enter to play. arrow keys to choose.") }
+    for i in 0..4 {
+        let x = 850.0 + i.to_f32() * 100.0
+        // Runs on the wall clock, not the beat, because the beat jumps back to its start.
+        let bob = std.f32.sin(wall * 3.0 + i.to_f32() * 0.9) * 10.0
+        p.drop(LANE_COLORS[i], 1.0, x, 380.0 + bob, 26.0)
+        if touch { p.disc(LANE_COLORS[i], 0.25, x, 480.0, 42.0, 0.45) }
+    }
+    if !touch { draw_keys(1000.0, 480.0, mut p) }
+    p.center(GREY, 1.0, 18.0, 1000.0, 580.0, how)
+}
+
+/// Both sets of keys, for the screens before a song.
+fn draw_keys(mid: f32, y: f32, mut p: Pen) {
+    for i in 0..4 {
+        let x = mid - 150.0 + i.to_f32() * 100.0
+        p.disc(LANE_COLORS[i], 0.25, x, y, 42.0, 0.45)
+        p.center(BONE, 1.0, 34.0, x, y + 12.0, LETTER_KEYS[i])
+        p.center(GREY, 1.0, 26.0, x, y + 52.0, ARROW_KEYS[i])
+    }
+}
+
+fn draw_loading(g: Game, l: Layout, wall: f32, mut p: Pen) {
+    let style = g.style.to_u64()
+    let x = l.w / 2.0
+    let y = l.h / 2.0
+    let fall = wall * 0.9 - std.f32.floor(wall * 0.9)
+    p.drop(CRIMSON, 1.0 - fall * fall, x, y - 190.0 + fall * fall * 110.0, 22.0)
+    p.center(BONE, 1.0, 26.0, x, y - 10.0, "$$ blood compose --style ${STYLE_NAMES[style]} --bpm ${g.bpm.to_u32()}")
+    p.center(GREY, 1.0, 20.0, x, y + 32.0, "writing and recording a new song, ${g.count} notes")
+    if g.input != TOUCH { draw_keys(x, y + l.button_h + 195.0, mut p) }
+}
+
+fn draw_code(l: Layout, clock: f32, beat_s: f32, pulse: f32, mut p: Pen) {
+    let scroll = clock / beat_s * 13.0
+    let first = (scroll / 26.0).to_u64()
+    let slip = scroll - first.to_f32() * 26.0
+    let top = 280.0 + l.hud_y
+    let bottom = l.hit_y + 132.0
+    for row in 0..((bottom - top) / 26.0).to_u64() {
+        let y = top + 26.0 + row.to_f32() * 26.0 - slip
+        let line = first + row
+        // Fade in at the bottom and out under the score.
+        let edge = std.f32.min(1.0, std.f32.min((y - top) / 90.0, (bottom - y) / 90.0))
+        let lit = line % 4 == (clock / beat_s).to_u64() % 4
+        let alpha = edge * (if lit { 0.16 + pulse * 0.20 } else { 0.14 })
+        p.say(if lit { HOT } else { BONE }, alpha, 15.0, 24.0, y, CODE[line % 24])
+        p.say(if lit { HOT } else { BONE }, alpha, 15.0, l.w - 358.0, y, CODE[(line + 11) % 24])
+    }
+}
+
+/// Size at depth `z`, where 0 is the hit line and 1 the far end.
+fn near(z: f32) -> f32 { 1.0 / (1.0 + std.f32.max(z, -0.2) * DEPTH) }
+
+/// Where the track would shrink to nothing. Places depth 1 exactly at `far_y`.
+fn Layout.vanish_y(l: Layout) -> f32 { (l.far_y - near(1.0) * l.hit_y) / (1.0 - near(1.0)) }
+
+fn Layout.track_y(l: Layout, z: f32) -> f32 { l.vanish_y() + (l.hit_y - l.vanish_y()) * near(z) }
+
+/// The depth the track is drawn to. Upright it runs off the top of the screen, past where notes appear.
+fn Layout.end_z(l: Layout) -> f32 {
+    if !l.tall { return 1.0 }
+    -l.hit_y / l.vanish_y() / DEPTH
+}
+
+/// Horizontal place for a lane edge: 0 is the left side of the track, 4 the right.
+fn Layout.track_x(l: Layout, edge: f32, z: f32) -> f32 { l.w / 2.0 + (edge - 2.0) * l.lane_w * near(z) }
+
+fn draw_track(g: Game, l: Layout, t: f32, pulse: f32, mut p: Pen) {
+    let rule = rules(g.diff)
+    let back: f32 = -0.1
+    let far = l.end_z()
+    let heat = multiplier(g.combo) - 1
+    draw_rush(l, t, heat, pulse, mut p)
+    p.poly(0x120d0e, 0.94, [l.track_x(0.0, far), l.track_y(far), l.track_x(4.0, far), l.track_y(far), l.track_x(4.0, back), l.track_y(back), l.track_x(0.0, back), l.track_y(back)])
+    for lane in 0..4 {
+        let since = t - g.press_t[lane]
+        let light: f32 = if g.held[lane] == 1 { 0.22 } else { std.f32.max(0.0, 0.22 - since * 0.9) }
+        if light > 0.0 {
+            let edge = lane.to_f32()
+            p.poly(LANE_COLORS[lane], light, [l.track_x(edge, far), l.track_y(far), l.track_x(edge + 1.0, far), l.track_y(far), l.track_x(edge + 1.0, back), l.track_y(back), l.track_x(edge, back), l.track_y(back)])
+        }
+    }
+    // Beat lines slide toward the player with the notes.
+    let beat = std.f32.floor(t / g.beat_s) + 1.0
+    for i in 0..12 {
+        let z = ((beat + i.to_f32()) * g.beat_s - t) / rule.approach_s
+        if z > 1.0 || z < 0.0 { continue }
+        let y = l.track_y(z)
+        p.rect(BONE, 0.16 * (1.0 - z), l.track_x(0.0, z), y, l.track_x(4.0, z) - l.track_x(0.0, z), 1.0 + near(z))
+    }
+    draw_surge(g, l, t, mut p)
+    for i in 0..5 {
+        let edge = i.to_f32()
+        let outer = i == 0 || i == 4
+        let half: f32 = if outer { 0.02 + pulse * 0.012 + heat.to_f32() * 0.012 } else { 0.006 }
+        p.poly(if outer { if heat == 3 { HOT } else { CRIMSON } } else { BONE }, if outer { 0.9 } else { 0.22 }, [l.track_x(edge - half, far), l.track_y(far), l.track_x(edge + half, far), l.track_y(far), l.track_x(edge + half, back), l.track_y(back), l.track_x(edge - half, back), l.track_y(back)])
+    }
+    for lane in 0..4 {
+        let x = l.track_x(lane.to_f32() + 0.5, 0.0)
+        let down = g.held[lane] == 1
+        p.disc(LANE_COLORS[lane], if down { 0.95 } else { 0.55 }, x, l.hit_y, 46.0, 0.42)
+        p.disc(INK, 1.0, x, l.hit_y, if down { 36.0 } else { 41.0 }, 0.42)
+        p.center(LANE_COLORS[lane], 1.0, 30.0, x, l.hit_y + 72.0, lane_label(g.input, lane))
+    }
+    if g.input == TOUCH { draw_pads(g, l, mut p) }
+    draw_verdict(g, l, t, mut p)
+    draw_streak(g, l, t, mut p)
+    draw_notes(g, l, t, rule, mut p)
+}
+
+/// Blood rushing up both sides of the track. `heat` is 0 with no streak and 3 at the top multiplier.
+fn draw_rush(l: Layout, t: f32, heat: u32, pulse: f32, mut p: Pen) {
+    if heat == 0 { return }
+    let h = heat.to_f32()
+    for side in 0..2 {
+        let edge: f32 = if side == 0 { 0.0 } else { 4.0 }
+        p.glow(HOT, h * (0.09 + pulse * 0.05), l.track_x(edge, 0.0), l.hit_y, 200.0 + h * 50.0)
+        for k in 0..(heat.to_u64() * 7) {
+            let id = side * 100 + k
+            let trip = std.f32.max(t + 10.0, 0.0) * (0.35 + 0.35 * grain(id, 1)) + grain(id, 2)
+            let z = trip - std.f32.floor(trip)
+            let out = 0.10 + 0.45 * grain(id, 3)
+            let x = l.track_x(if side == 0 { edge - out } else { edge + out }, z)
+            // Fades in at the hit line and out at the far end.
+            let alpha = std.f32.min(1.0, std.f32.min(z * 8.0, (1.0 - z) * 3.0)) * 0.85
+            p.drop(if k % 3 == 0 { HOT } else { CRIMSON }, alpha, x, l.track_y(z), (5.0 + 8.0 * grain(id, 4)) * near(z))
+        }
+    }
+}
+
+/// A milestone sends one wave up the track.
+fn draw_surge(g: Game, l: Layout, t: f32, mut p: Pen) {
+    let age = t - g.streak_t
+    if g.streak == 0 || g.streak_lost == 1 || age < 0.0 || age > 0.7 { return }
+    let z = age / 0.7
+    let tail = std.f32.max(0.0, z - 0.22)
+    p.poly(HOT, 0.5 * (1.0 - z), [l.track_x(0.0, z), l.track_y(z), l.track_x(4.0, z), l.track_y(z), l.track_x(4.0, tail), l.track_y(tail), l.track_x(0.0, tail), l.track_y(tail)])
+}
+
+/// Announces a milestone, or a lost streak. Drawn under the notes, so it never hides one.
+fn draw_streak(g: Game, l: Layout, t: f32, mut p: Pen) {
+    let age = t - g.streak_t
+    if g.streak == 0 || age < 0.0 || age > 1.2 { return }
+    let x = l.w / 2.0
+    let y = if l.tall { 350.0 } else { l.far_y - 15.0 }
+    let alpha = std.f32.min(1.0, (1.2 - age) * 2.5)
+    if g.streak_lost == 1 {
+        let shock = std.f32.max(0.0, 1.0 - age * 1.6)
+        p.glow(CRIMSON, 0.40 * shock, 0.0, l.h / 2.0, l.h * 0.6)
+        p.glow(CRIMSON, 0.40 * shock, l.w, l.h / 2.0, l.h * 0.6)
+        p.center(HOT, alpha, 26.0, x, y, "trap: streak_lost(${g.streak})")
+        return
+    }
+    // Lands big, then settles.
+    let size = 40.0 * (1.0 + 0.3 * std.f32.max(0.0, 1.0 - age * 6.0))
+    let s = if g.streak <= 30 { "${g.streak} STREAK x${multiplier(g.streak)}" } else { "${g.streak} STREAK" }
+    p.tag(GOLD, alpha, size, x - text_width(s, size) / 2.0, y, s)
+}
+
+/// Four columns across the bottom, showing where fingers go.
+fn draw_pads(g: Game, l: Layout, mut p: Pen) {
+    let wide = l.w / 4.0
+    let top = l.hit_y + 62.0
+    for lane in 0..4 {
+        let x = lane.to_f32() * wide
+        let down = g.held[lane] == 1
+        p.rect(INK, 0.55, x + 5.0, top, wide - 10.0, l.h - top - 14.0)
+        p.rect(LANE_COLORS[lane], if down { 0.65 } else { 0.20 }, x + 5.0, top, wide - 10.0, l.h - top - 14.0)
+        p.torn(LANE_COLORS[lane], 1.0, x + 5.0, top, wide - 10.0, 6.0, lane + 40)
+    }
+}
+
+fn draw_notes(g: Game, l: Layout, t: f32, rule: Rules, mut p: Pen) {
+    // Far notes first, so near ones cover them.
+    for back in 0..g.count.to_u64() {
+        let i = g.count.to_u64() - 1 - back
+        let n = g.notes[i]
+        let z = (n.t - t) / rule.approach_s
+        if z > 1.0 { continue }
+        if t - n.t > 1.2 { break }
+        let lane = n.lane.to_u64()
+        let color = LANE_COLORS[lane]
+        if n.state == PERFECT || n.state == GOOD {
+            draw_splat(l, t - n.hit_t, i, color, l.track_x(n.lane.to_f32() + 0.5, 0.0), n.state == PERFECT, multiplier(g.combo) - 1, mut p)
+            continue
+        }
+        if z < -0.2 { continue }
+        let size = near(z)
+        let x = l.track_x(n.lane.to_f32() + 0.5, z)
+        let y = l.track_y(z)
+        let fade = std.f32.min(1.0, (1.0 - z) * 6.0) * (if n.state == MISS { 0.25 } else { 1.0 })
+        if i > 0 && g.notes[i - 1].t == n.t && n.state == PENDING && g.notes[i - 1].state == PENDING {
+            let other = l.track_x(g.notes[i - 1].lane.to_f32() + 0.5, z)
+            p.rect(BONE, fade * 0.7, std.f32.min(x, other), y - 3.0 * size, std.f32.abs(x - other), 6.0 * size)
+        }
+        p.disc(INK, fade * 0.6, x, y + 8.0 * size, 40.0 * size, 0.35)
+        p.drop(color, fade, x, y - 10.0 * size, 30.0 * size)
+    }
+}
+
+/// Drawn under the notes, so it never hides one.
+fn draw_verdict(g: Game, l: Layout, t: f32, mut p: Pen) {
+    let age = t - g.verdict_t
+    if age >= 0.0 && age < 0.5 && g.verdict != PENDING {
+        let alpha = 1.0 - age * 2.0
+        let x = l.w / 2.0
+        let y = l.hit_y - 128.0 - age * 40.0
+        match g.verdict {
+            PERFECT => p.tag(CRIMSON, alpha, 32.0, x - text_width("PERFECT", 32.0) / 2.0, y, "PERFECT")
+            GOOD => p.center(BONE, alpha, 32.0, x, y, "GOOD")
+            MISS => p.center(HOT, alpha, 24.0, x, y, "error: missed_note")
+            _ => p.center(GREY, alpha, 24.0, x, y, "warning: stray_key")
+        }
+    }
+}
+
+/// Droplets thrown up from a hit. Each frame works them out again from the note's number.
+fn draw_splat(l: Layout, age: f32, id: u64, color: u32, x: f32, perfect: bool, heat: u32, mut p: Pen) {
+    if age < 0.0 || age > 0.55 { return }
+    let left = 1.0 - age / 0.55
+    p.glow(color, left * 0.55, x, l.hit_y, 60.0 + heat.to_f32() * 14.0 + age * 160.0)
+    p.disc(color, left * 0.5, x, l.hit_y, 40.0 + age * 90.0, 0.42)
+    let count: u64 = (if perfect { 14 } else { 7 }) + heat.to_u64() * 4
+    for k in 0..count {
+        let angle = -std.f32.PI * (0.08 + 0.84 * grain(id, k))
+        let speed = 160.0 + 300.0 * grain(id, k + 50)
+        let dx = std.f32.cos(angle) * speed * age
+        let dy = std.f32.sin(angle) * speed * age + 900.0 * age * age
+        p.disc(color, left, x + dx, l.hit_y + dy, (3.0 + 7.0 * grain(id, k + 90)) * left, 1.0)
+    }
+}
+
+fn draw_hud(g: Game, l: Layout, t: f32, mut p: Pen) {
+    p.rect(CRIMSON, 1.0, 0.0, 0.0, l.w * std.num.clamp(t / g.end_t, 0.0, 1.0), 4.0)
+    let x = l.hud_x
+    let y = l.hud_y
+    // Upright, the bar has to stop short of the track.
+    let bar: f32 = if l.tall { 180.0 } else { 240.0 }
+    p.tag(CRIMSON, 1.0, 24.0, x + 8.0, y + 60.0, STYLE_NAMES[g.style.to_u64()])
+    p.say(GREY, 1.0, 18.0, x, y + 98.0, "${DIFF_NAMES[g.diff.to_u64()]}  ${g.bpm.to_u32()} bpm")
+    p.say(GREY, 1.0, 18.0, x, y + 152.0, "health")
+    p.rect(0x2a2020, 1.0, x, y + 164.0, bar, 14.0)
+    if g.health > 0.0 {
+        p.torn(if g.health < 0.3 { HOT } else { CRIMSON }, 1.0, x, y + 164.0, bar * g.health, 14.0, 3)
+    }
+    p.right(BONE, 1.0, 48.0, l.w - x, y + 72.0, with_commas(g.score))
+    p.right(if g.combo >= 10 { HOT } else { GREY }, 1.0, 20.0, l.w - x, y + 106.0, "combo ${g.combo}")
+    if multiplier(g.combo) > 1 {
+        let s = "x${multiplier(g.combo)}"
+        p.tag(GOLD, 1.0, 34.0, l.w - x - 12.0 - text_width(s, 34.0), y + 160.0, s)
+    }
+    let count = count_in(g, t)
+    if count > 0 {
+        // Each number lands big on its beep, then settles and fades.
+        let age = count.to_f32() * count_in_s(g) + t
+        let left = 1.0 - age / count_in_s(g)
+        let size = 110.0 * (1.0 + 0.6 * std.f32.max(0.0, 1.0 - age * 6.0))
+        p.glow(HOT, 0.35 * left, l.w / 2.0, l.hit_y - 300.0, 200.0)
+        p.center(BONE, std.f32.min(1.0, left * 2.0), size, l.w / 2.0, l.hit_y - 300.0 + size * 0.35, "$count")
+    }
+}
+
+fn draw_results(g: Game, l: Layout, mut p: Pen) {
+    let acc = accuracy(g)
+    let failed = g.screen == FAILED
+    p.title(if failed { HOT } else { CRIMSON }, 92.0, l.left, l.title_y - 10.0, if failed { "BLED OUT" } else { "SONG CLEAR" })
+    let line = if failed { "trap: health_exhausted" } else { "ok: song" }
+    p.say(if failed { HOT } else { BONE }, 1.0, 24.0, l.left, l.title_y + 44.0, line)
+    p.say(GREY, 1.0, 22.0, l.left, l.title_y + 80.0, "${STYLE_NAMES[g.style.to_u64()]} / ${DIFF_NAMES[g.diff.to_u64()]} / ${g.bpm.to_u32()} bpm")
+    let names: [str; 6] = ["score", "accuracy", "perfect", "good", "missed", "best combo"]
+    let tenths = (acc * 1000.0 + 0.5).to_u32()
+    let values: [str; 6] = [with_commas(g.score), "${tenths / 10}.${tenths % 10}%", "${g.perfect}", "${g.good}", "${g.miss}", "${g.best}"]
+    for i in 0..6 {
+        let y = l.row_y + i.to_f32() * l.row_gap
+        p.say(GREY, 1.0, l.row_size, l.left, y, names[i])
+        p.right(BONE, 1.0, l.row_size, l.row_right, y, values[i])
+        p.rect(BONE, 0.10, l.left, y + 14.0, l.row_right - l.left, 1.0)
+    }
+    if !failed {
+        let x: f32 = if l.tall { 590.0 } else { 900.0 }
+        let y: f32 = if l.tall { l.title_y + 10.0 } else { 430.0 }
+        let r: f32 = if l.tall { 74.0 } else { 150.0 }
+        p.glow(CRIMSON, 0.35, x, y - r * 0.2, r * 2.1)
+        p.drop(CRIMSON, 1.0, x, y, r)
+        p.center(INK, 1.0, r * 1.26, x, y + r * 0.43, grade(acc))
+    }
+}
+
+fn with_commas(n: u32) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+test "scores get commas" {
+    assert with_commas(0) == "0" && with_commas(999) == "999" && with_commas(12400) == "12,400" && with_commas(1234567) == "1,234,567"
+}

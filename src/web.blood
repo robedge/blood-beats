@@ -1,0 +1,65 @@
+namespace beats
+
+/// The page's entry points. `game` is a `bb_game_size()` block of zeroed memory.
+@export("bb_game_size")
+pub fn bb_game_size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("bb_max_samples")
+pub fn bb_max_samples() -> u32 { MAX_SAMPLES.to_u32() }
+
+@export("bb_load")
+pub fn bb_load(mut game: Game, seed: u32) { load(mut game, seed.to_u64()) }
+
+/// The song's sound is ready.
+@export("bb_start")
+pub fn bb_start(mut game: Game) { game.screen = PLAYING }
+
+@export("bb_key_down")
+pub fn bb_key_down(mut game: Game, key: u32, t: f32) -> u32 { key_down(mut game, key, t) }
+
+@export("bb_key_up")
+pub fn bb_key_up(mut game: Game, key: u32) { release(mut game, lane_of(key)) }
+
+/// The stage's size, which decides between the wide and the tall layout.
+@export("bb_view")
+pub fn bb_view(mut game: Game, w: f32, h: f32) {
+    game.view_w = w
+    game.view_h = h
+}
+
+/// Shows touch controls before the first tap.
+@export("bb_use_touch")
+pub fn bb_use_touch(mut game: Game) { game.input = TOUCH }
+
+/// `touch` is 1 for a finger and 0 for a mouse.
+@export("bb_click")
+pub fn bb_click(mut game: Game, x: f32, y: f32, t: f32, touch: u32) -> u32 { click(mut game, x, y, t, touch == 1) }
+
+/// A finger that went down at `x` has lifted.
+@export("bb_lift")
+pub fn bb_lift(mut game: Game, x: f32) { release(mut game, tap_lane(game, x)) }
+
+/// Seconds between the beeps that count a song in.
+@export("bb_count_in_s")
+pub fn bb_count_in_s(game: Game) -> f32 { count_in_s(game) }
+
+@export("bb_tick")
+pub fn bb_tick(mut game: Game, t: f32) -> u32 { tick(mut game, t) }
+
+/// Draws a frame and returns how many numbers it wrote to `ops`.
+@export("bb_draw")
+pub fn bb_draw(game: Game, t: f32, wall: f32, mut ops: [f32], mut text: [u8]) -> u32 {
+    let pen = Pen.new()
+    draw(game, t, wall, mut pen)
+    if pen.ops.len() > ops.len() || pen.text.len() > text.len() { return 0 }
+    for i in 0..pen.ops.len() { ops[i] = pen.ops[i] }
+    let letters = pen.text.view_of()
+    for i in 0..letters.len() { text[i] = letters[i] }
+    pen.ops.len().to_u32()
+}
+
+/// Renders a song's sound and returns how many samples it wrote.
+@export("bb_render")
+pub fn bb_render(style: u32, seed: u32, mut out: [f32]) -> u32 {
+    render(compose(style, seed.to_u64()), mut out).to_u32()
+}

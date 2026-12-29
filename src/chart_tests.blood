@@ -1,0 +1,97 @@
+namespace beats
+
+test "charts obey each difficulty and follow the song" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let song = compose(style, seed)
+            let counts: [u64; 3] = [0, 0, 0]
+            for diff in 0u32..3 {
+                let rule = rules(diff)
+                let pace = paces(song, rule)
+                let steady = pace.0
+                let quick = pace.1
+                let cues = build_chart(song, diff, seed)
+                assert cues == build_chart(song, diff, seed)
+                assert cues.len() <= MAX_NOTES
+                counts[diff.to_u64()] = cues.len()
+                let used: [f64; 4] = [-9.0, -9.0, -9.0, -9.0]
+                for i in 0..cues.len() {
+                    let c = cues[i]
+                    let lane = c.lane.to_u64()
+                    assert c.step % quick == 0
+                    // A finger never has to repeat faster than the steady pace.
+                    assert c.t.to_f64() - used[lane] > rule.gap_s - 0.001
+                    used[lane] = c.t.to_f64()
+                    if i > 0 && cues[i - 1].step == c.step { assert diff != EASY && c.step % rule.chord_steps == 0 }
+                    // Off the steady pace there are only rolls.
+                    if c.step % steady != 0 { assert c.step % rule.roll_steps >= rule.roll_steps - quick * 4 }
+                }
+                for lane in 0..4 { assert used[lane] > 0.0 }
+            }
+            assert counts[0] < counts[1] && counts[1] < counts[2]
+        }
+    }
+}
+
+test "rolls sweep straight across the lanes" {
+    for style in 0u32..4 {
+        for seed in 0u64..25 {
+            let song = compose(style, seed)
+            let cues = build_chart(song, HARD, seed)
+            let sweeps: u64 = 0
+            for i in 0..(cues.len() - 3) {
+                let first = cues[i]
+                if first.step % 8 != 4 || cues[i + 3].step != first.step + 3 { continue }
+                let right = first.lane == 0
+                assert right || first.lane == 3
+                for k in 0u32..4 { assert cues[i + k.to_u64()].lane == (if right { k } else { 3 - k }) }
+                sweeps += 1
+            }
+            assert sweeps >= 5
+        }
+    }
+}
+
+test "patterns repeat enough to learn but not all song" {
+    let song = compose(SYNTHWAVE, 3)
+    let cues = build_chart(song, EASY, 3)
+    // Bars as text: each step is a lane number, or a dot.
+    let bars: Vec<str> = []
+    for bar in 0..song.bars {
+        let line = ""
+        for step in 0..STEPS {
+            let mark = "."
+            for c in cues { if c.step == bar * STEPS + step { mark = "${c.lane}" } }
+            line.push(mark)
+        }
+        bars.push(line)
+    }
+    let distinct: Set<str> = Set.new<str>()
+    for line in bars { let _ = distinct.insert(line.clone()) }
+    assert distinct.len() >= 5 && distinct.len() * 2 <= bars.len()
+}
+
+test "every note lands on something you can hear" {
+    let song = compose(METAL, 9)
+    for c in build_chart(song, HARD, 9) {
+        let heard = false
+        for e in song.evs {
+            if e.step == c.step && (e.part == Part.Lead || e.part == Part.Kick || e.part == Part.Snare) { heard = true }
+        }
+        assert heard
+    }
+}
+
+test "chart sizes are playable" {
+    for style in 0u32..4 {
+        let song = compose(style, 5)
+        let secs = song.length_s()
+        let easy = build_chart(song, EASY, 5).len().to_f64() / secs
+        let medium = build_chart(song, MEDIUM, 5).len().to_f64() / secs
+        let hard = build_chart(song, HARD, 5).len().to_f64() / secs
+        let _ = dbg("style $style bpm ${song.bpm}: easy $easy/s hard $hard/s")
+        assert easy > 0.6 && easy < 2.4
+        assert medium < 3.5
+        assert hard > 2.2 && hard < 9.0
+    }
+}

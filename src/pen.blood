@@ -1,0 +1,131 @@
+namespace beats
+
+pub const INK: u32 = 0x090909
+pub const CRIMSON: u32 = 0xdc1f3a
+pub const HOT: u32 = 0xff4258
+pub const BONE: u32 = 0xe3e1dd
+pub const GOLD: u32 = 0xd1bc8c
+pub const GREY: u32 = 0x8a8782
+
+/// Shape codes. `web/main.js` reads the same numbers.
+const OP_POLY: f32 = 1.0
+const OP_TEXT: f32 = 2.0
+const OP_DROP: f32 = 3.0
+const OP_DISC: f32 = 4.0
+const OP_GLOW: f32 = 5.0
+
+const LEFT: f32 = 0.0
+const CENTER: f32 = 1.0
+const RIGHT: f32 = 2.0
+
+/// Width of one monospace letter at size 1, after the page condenses it.
+const LETTER: f32 = 0.518
+
+/// One frame, as a flat list of shapes in a 1280 by 720 space.
+pub struct Pen {
+    pub ops: Vec<f32>
+    pub text: std.bytes.Bytes
+}
+
+pub fn Pen.new() -> Pen {
+    Pen { ops: Vec.with_capacity<f32>(8192), text: std.bytes.Bytes.with_capacity(8192) }
+}
+
+fn Pen.start(mut p: Pen, op: f32, color: u32, alpha: f32) {
+    p.ops.push(op)
+    p.ops.push(color.to_f32())
+    p.ops.push(std.num.clamp(alpha, 0.0, 1.0))
+}
+
+pub fn Pen.poly(mut p: Pen, color: u32, alpha: f32, points: [f32]) {
+    p.start(OP_POLY, color, alpha)
+    p.ops.push((points.len() / 2).to_f32())
+    for v in points { p.ops.push(v) }
+}
+
+pub fn Pen.rect(mut p: Pen, color: u32, alpha: f32, x: f32, y: f32, w: f32, h: f32) {
+    p.poly(color, alpha, [x, y, x + w, y, x + w, y + h, x, y + h])
+}
+
+fn Pen.write(mut p: Pen, color: u32, alpha: f32, size: f32, align: f32, x: f32, y: f32, s: str, display: bool) {
+    p.start(OP_TEXT, color, alpha)
+    p.ops.push(size)
+    p.ops.push(align)
+    p.ops.push(x)
+    p.ops.push(y)
+    p.ops.push(p.text.len().to_f32())
+    p.ops.push(s.len().to_f32())
+    p.ops.push(if display { 1.0 } else { 0.0 })
+    p.text.push_str(s)
+}
+
+pub fn Pen.say(mut p: Pen, color: u32, alpha: f32, size: f32, x: f32, y: f32, s: str) {
+    p.write(color, alpha, size, LEFT, x, y, s, false)
+}
+
+pub fn Pen.center(mut p: Pen, color: u32, alpha: f32, size: f32, x: f32, y: f32, s: str) {
+    p.write(color, alpha, size, CENTER, x, y, s, false)
+}
+
+pub fn Pen.right(mut p: Pen, color: u32, alpha: f32, size: f32, x: f32, y: f32, s: str) {
+    p.write(color, alpha, size, RIGHT, x, y, s, false)
+}
+
+/// Heavy poster lettering, for titles.
+pub fn Pen.title(mut p: Pen, color: u32, size: f32, x: f32, y: f32, s: str) {
+    p.write(color, 1.0, size, LEFT, x, y, s, true)
+}
+
+/// A blood drop whose round end is centred on `x`, `y`.
+pub fn Pen.drop(mut p: Pen, color: u32, alpha: f32, x: f32, y: f32, r: f32) {
+    p.start(OP_DROP, color, alpha)
+    p.ops.push(x)
+    p.ops.push(y)
+    p.ops.push(r)
+}
+
+/// An ellipse, `squash` times as tall as it is wide.
+pub fn Pen.disc(mut p: Pen, color: u32, alpha: f32, x: f32, y: f32, r: f32, squash: f32) {
+    p.start(OP_DISC, color, alpha)
+    p.ops.push(x)
+    p.ops.push(y)
+    p.ops.push(r)
+    p.ops.push(squash)
+}
+
+pub fn Pen.glow(mut p: Pen, color: u32, alpha: f32, x: f32, y: f32, r: f32) {
+    p.start(OP_GLOW, color, alpha)
+    p.ops.push(x)
+    p.ops.push(y)
+    p.ops.push(r)
+}
+
+/// A steady random number from 0 to 1 for a pair of indexes.
+pub fn grain(a: u64, b: u64) -> f32 {
+    let state = audio.hash_event_seed(a, b.to_u32(), 7)
+    audio.rng_u01(mut state)
+}
+
+/// A strip with torn edges, like the labels on the Blood site. The tear depends only on `id`.
+pub fn Pen.torn(mut p: Pen, color: u32, alpha: f32, x: f32, y: f32, w: f32, h: f32, id: u64) {
+    let points: Vec<f32> = []
+    let cuts: u64 = 4 + (w / 26.0).to_u64()
+    let rough = std.f32.min(4.0, h * 0.12)
+    for i in 0..=cuts {
+        points.push(x + w * i.to_f32() / cuts.to_f32())
+        points.push(y - grain(id, i) * rough)
+    }
+    for i in 0..=cuts {
+        points.push(x + w * (cuts - i).to_f32() / cuts.to_f32() + (grain(id, i + 100) - 0.5) * 3.0)
+        points.push(y + h + grain(id, i + 200) * rough)
+    }
+    p.poly(color, alpha, points)
+}
+
+pub fn text_width(s: str, size: f32) -> f32 { s.len().to_f32() * size * LETTER }
+
+/// Dark letters on a torn crimson strip. `y` is the text's baseline.
+pub fn Pen.tag(mut p: Pen, color: u32, alpha: f32, size: f32, x: f32, y: f32, s: str) {
+    p.torn(color, alpha, x - size * 0.35, y - size * 0.95, text_width(s, size) + size * 0.7, size * 1.3, s.len() * 31 + size.to_u64())
+    p.say(INK, alpha, size, x, y, s)
+}

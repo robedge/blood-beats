@@ -1,0 +1,25 @@
+namespace beats
+
+test "a sound starts when its note says so" {
+    for style in 0u32..4 {
+        for part in [Part.Kick, Part.Lead] {
+            let ev = Ev { step: 4, len: 2, part, midi: 60, vel: 0.9 }
+            let song = Song { style, bpm: 150.0, key: audio.Key.minor(0), bars: 1, evs: [ev] }
+            let buf = arrange(song).bounce(audio.KitBank.empty())
+            let onset_ms = buf.onset_ns().to_f64() / 1.0e6
+            let _ = dbg(onset_ms)
+            assert buf.all_finite()
+            // Step 4 at 150 bpm is 400 ms.
+            assert onset_ms > 392.0 && onset_ms < 415.0
+        }
+    }
+}
+
+test "the longest song fits its buffer" {
+    for style in 0u32..4 {
+        for seed in 0u64..60 {
+            let secs = compose(style, seed).length_s() + TAIL_NS.to_f64() / 1.0e9
+            assert (secs * 96_000.0).to_u64() < MAX_SAMPLES
+        }
+    }
+}

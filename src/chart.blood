@@ -1,0 +1,162 @@
+namespace beats
+
+pub const LANES: u32 = 4
+pub const EASY: u32 = 0
+pub const MEDIUM: u32 = 1
+pub const HARD: u32 = 2
+/// Must cover the busiest chart; `chart_tests` checks it.
+pub const MAX_NOTES: u64 = 1024
+
+/// One note for the player: when, in song seconds, and in which lane.
+@derive(Copy, Eq)
+pub struct Cue {
+    pub step: u64
+    pub t: f32
+    pub lane: u32
+}
+
+/// Everything a difficulty changes.
+@derive(Copy)
+pub struct Rules {
+    /// Shortest time between steady notes, and between the notes of a roll.
+    pub gap_s: f64
+    pub roll_s: f64
+    /// At most one roll in this many steps.
+    pub roll_steps: u64
+    /// Two-key notes fall every this many steps. 0 means never.
+    pub chord_steps: u64
+    pub perfect_s: f32
+    pub good_s: f32
+    pub miss_cost: f32
+    pub approach_s: f32
+}
+
+pub fn rules(diff: u32) -> Rules {
+    match diff {
+        EASY => Rules { gap_s: 0.40, roll_s: 0.33, roll_steps: 64, chord_steps: 0, perfect_s: 0.060, good_s: 0.140, miss_cost: 0.04, approach_s: 2.2 }
+        MEDIUM => Rules { gap_s: 0.38, roll_s: 0.18, roll_steps: 32, chord_steps: 32, perfect_s: 0.055, good_s: 0.130, miss_cost: 0.03, approach_s: 2.0 }
+        _ => Rules { gap_s: 0.16, roll_s: 0.08, roll_steps: 16, chord_steps: 16, perfect_s: 0.042, good_s: 0.095, miss_cost: 0.035, approach_s: 1.5 }
+    }
+}
+
+/// The finest even spacing, in steps, that leaves at least `least_s` between notes.
+/// Whole spacings keep every pattern on the beat at any tempo.
+pub fn spacing(step_s: f64, least_s: f64) -> u64 {
+    let steps: u64 = 1
+    while steps < 8 && steps.to_f64() * step_s < least_s - 0.0001 { steps *= 2 }
+    steps
+}
+
+/// The steps between steady notes, and between the notes of a roll.
+/// A roll is never more than twice as fast as the notes around it.
+pub fn paces(song: Song, rule: Rules) -> (u64, u64) {
+    let steady = spacing(song.step_s(), rule.gap_s)
+    (steady, std.num.max(spacing(song.step_s(), rule.roll_s), steady / 2))
+}
+
+/// Orders for walking the lanes. Each uses all four, so no lane is hit twice in a row.
+const WALKS: [[u32; 4]; 6] = [
+    [0, 1, 2, 3]
+    [3, 2, 1, 0]
+    [0, 2, 1, 3]
+    [3, 1, 2, 0]
+    [0, 3, 1, 2]
+    [1, 2, 0, 3]
+]
+const RIGHT_WALK: u64 = 0
+const LEFT_WALK: u64 = 1
+
+/// What sounds on one step, for choosing notes.
+@derive(Copy)
+struct Slot {
+    lead: u32
+    drum: bool
+}
+
+/// Steady notes on the beat, broken up by rolls that sweep across the lanes.
+/// Every verse, or every chorus, moves the same way, so a song's patterns can be learned.
+pub fn build_chart(song: Song, diff: u32, seed: u64) -> Vec<Cue> {
+    let rule = rules(diff)
+    let step_s = song.step_s()
+    let pace = paces(song, rule)
+    let steady = pace.0
+    let quick = pace.1
+    let every = rule.roll_steps / (quick * 4)
+    let on = Vec.filled<Slot>(song.bars * STEPS, Slot { lead: 0, drum: false })
+    for e in song.evs {
+        if e.part == Part.Lead { on[e.step].lead = e.midi }
+        // Drums count on the beat, and in the fill that ends every fourth bar.
+        let fill = e.step / STEPS % 4 == 3 && e.step % STEPS >= 12
+        if (e.part == Part.Kick || e.part == Part.Snare) && (e.step % 4 == 0 || fill) { on[e.step].drum = true }
+    }
+    let cues: Vec<Cue> = []
+    let last = LANES
+    for bar in 0..song.bars {
+        let at = bar * STEPS
+        let rhythm: u32 = 0
+        for step in at..(at + STEPS) {
+            let taken = step % quick == 0 && sounds(on[step]) && (step % steady == 0 || rolls(on, step, quick, steady, every))
+            rhythm = rhythm * 2 + (if taken { 1 } else { 0 })
+        }
+        // Bars go in fours: a move, an answer, the move again, then an ending.
+        let turn: u32 = match bar % 4 {
+            1 => 1
+            3 => 2
+            _ => 0
+        }
+        let part: u32 = match section_at(bar / 4, song.bars / 4) {
+            .Intro => 0
+            .Verse => 1
+            .Chorus => 2
+            .Break => 3
+        }
+        let state = audio.hash_event_seed(seed, rhythm, part * 4 + turn)
+        let walk = below(mut state, WALKS.len())
+        let place: u64 = 0
+        let in_roll = false
+        for step in at..(at + STEPS) {
+            if step % quick != 0 || !sounds(on[step]) { continue }
+            let roll = rolls(on, step, quick, steady, every)
+            if !roll && step % steady != 0 { continue }
+            if roll && !in_roll {
+                // Sweep the way the tune runs, unless that repeats the last lane.
+                walk = if falls(on, step, quick) { LEFT_WALK } else { RIGHT_WALK }
+                if WALKS[walk][0] == last { walk = 1 - walk }
+                place = 0
+            }
+            in_roll = roll
+            if WALKS[walk][place % 4] == last { place += 1 }
+            let lane = WALKS[walk][place % 4]
+            place += 1
+            let t = (step.to_f64() * step_s).to_f32()
+            cues.push(Cue { step, t, lane })
+            if rule.chord_steps > 0 && step % rule.chord_steps == 0 && on[step].drum && !roll {
+                // One key for each hand, avoiding the finger that just played.
+                cues.push(Cue { step, t, lane: if LANES - 1 - lane == last { (lane + 2) % LANES } else { LANES - 1 - lane } })
+            }
+            last = lane
+        }
+    }
+    cues
+}
+
+fn sounds(slot: Slot) -> bool { slot.lead > 0 || slot.drum }
+
+/// Whether `step` is in a stretch of four quick notes, at least three of them sounding, that may be a roll.
+fn rolls(on: [Slot], step: u64, quick: u64, steady: u64, every: u64) -> bool {
+    let stretch = step / (quick * 4)
+    if quick == steady || stretch % every != every - 1 { return false }
+    let first = stretch * quick * 4
+    let count: u64 = 0
+    for i in 0..4 { if sounds(on[first + i * quick]) { count += 1 } }
+    sounds(on[first]) && count >= 3
+}
+
+/// Whether the tune goes down over the roll that starts at `first`.
+fn falls(on: [Slot], first: u64, quick: u64) -> bool {
+    for i in 1..4 {
+        let next = on[first + i * quick].lead
+        if next > 0 { return on[first].lead > next }
+    }
+    false
+}

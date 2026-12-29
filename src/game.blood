@@ -1,0 +1,265 @@
+namespace beats
+
+pub const MENU: u32 = 0
+pub const LOADING: u32 = 1
+pub const PLAYING: u32 = 2
+pub const PAUSED: u32 = 3
+pub const FAILED: u32 = 4
+pub const DONE: u32 = 5
+
+/// Keys as the page sends them. 0 to 3 are the lanes D, F, J, K. The arrows are lanes too.
+pub const KEY_UP: u32 = 4
+pub const KEY_DOWN: u32 = 5
+pub const KEY_LEFT: u32 = 6
+pub const KEY_RIGHT: u32 = 7
+pub const KEY_ENTER: u32 = 8
+pub const KEY_ESC: u32 = 9
+pub const KEY_QUIT: u32 = 10
+
+/// What the player last used, so the screen can name the right controls.
+pub const LETTERS: u32 = 0
+pub const ARROWS: u32 = 1
+pub const TOUCH: u32 = 2
+
+/// What the page must do after a key or a tick.
+pub const DO_NOTHING: u32 = 0
+pub const DO_LOAD: u32 = 1
+pub const DO_PAUSE: u32 = 2
+pub const DO_RESUME: u32 = 3
+pub const DO_STOP: u32 = 4
+
+pub const PENDING: u32 = 0
+pub const PERFECT: u32 = 1
+pub const GOOD: u32 = 2
+pub const MISS: u32 = 3
+pub const STRAY: u32 = 4
+
+/// Before the first press, so nothing glows at the start.
+const LONG_AGO: f32 = -100.0
+
+@repr(C) @derive(Copy)
+pub struct Note {
+    pub t: f32
+    pub hit_t: f32
+    pub lane: u32
+    pub state: u32
+}
+
+/// The whole game. It lives in memory the page allocates, so it has no pointers.
+@repr(C)
+pub struct Game {
+    pub screen: u32
+    pub style: u32
+    pub diff: u32
+    pub count: u32
+    pub next: u32
+    pub score: u32
+    pub combo: u32
+    pub best: u32
+    pub perfect: u32
+    pub good: u32
+    pub miss: u32
+    pub verdict: u32
+    pub verdict_t: f32
+    pub health: f32
+    pub end_t: f32
+    pub beat_s: f32
+    pub bpm: f32
+    pub press_t: [f32; 4]
+    pub held: [u32; 4]
+    pub notes: [Note; 1024]
+    pub input: u32
+    pub view_w: f32
+    pub view_h: f32
+    /// The latest streak news: how long it was, when, and whether it was a loss.
+    pub streak: u32
+    pub streak_t: f32
+    pub streak_lost: u32
+}
+
+/// Sets up a new song and waits for its sound to be rendered.
+pub fn load(mut g: Game, seed: u64) {
+    let song = compose(g.style, seed)
+    let cues = build_chart(song, g.diff, seed)
+    g.count = std.num.min(cues.len(), MAX_NOTES).to_u32()
+    for i in 0..g.count.to_u64() {
+        g.notes[i] = Note { t: cues[i].t, hit_t: 0.0, lane: cues[i].lane, state: PENDING }
+    }
+    g.next = 0
+    g.score = 0
+    g.combo = 0
+    g.best = 0
+    g.perfect = 0
+    g.good = 0
+    g.miss = 0
+    g.verdict = PENDING
+    g.verdict_t = LONG_AGO
+    g.health = 0.7
+    g.streak = 0
+    g.streak_t = LONG_AGO
+    g.streak_lost = 0
+    g.end_t = song.length_s().to_f32() + 1.0
+    g.beat_s = (60.0 / song.bpm).to_f32()
+    g.bpm = song.bpm.to_f32()
+    for lane in 0..4 {
+        g.press_t[lane] = LONG_AGO
+        g.held[lane] = 0
+    }
+    g.screen = LOADING
+}
+
+/// Time between the counts before a song: a beat, or two beats when the song is fast.
+pub fn count_in_s(g: Game) -> f32 { if g.beat_s < 0.5 { g.beat_s * 2.0 } else { g.beat_s } }
+
+/// The number to show before the song: 3, 2, 1, or 0 for none.
+pub fn count_in(g: Game, t: f32) -> u32 {
+    if t >= 0.0 || t < -3.0 * count_in_s(g) { return 0 }
+    std.num.min((-t / count_in_s(g)).to_u32() + 1, 3u32)
+}
+
+pub fn multiplier(combo: u32) -> u32 { 1 + std.num.min(combo / 10, 3u32) }
+
+/// Each new multiplier is worth a cheer, then every fifty notes.
+fn milestone(combo: u32) -> bool { combo == 10 || combo == 20 || combo == 30 || (combo > 0 && combo % 50 == 0) }
+
+fn end_streak(mut g: Game, t: f32) {
+    if g.combo >= 10 {
+        g.streak = g.combo
+        g.streak_t = t
+        g.streak_lost = 1
+    }
+    g.combo = 0
+}
+
+/// A lane press at song time `t`: judges the earliest waiting note in reach.
+pub fn press(mut g: Game, lane: u32, t: f32) {
+    let rule = rules(g.diff)
+    g.press_t[lane.to_u64()] = t
+    for i in g.next.to_u64()..g.count.to_u64() {
+        let n = g.notes[i]
+        if n.t > t + rule.good_s { break }
+        if n.lane != lane || n.state != PENDING || n.t < t - rule.good_s { continue }
+        let off = std.f32.abs(n.t - t)
+        let perfect = off <= rule.perfect_s
+        g.notes[i].state = if perfect { PERFECT } else { GOOD }
+        g.notes[i].hit_t = t
+        g.combo += 1
+        g.best = std.num.max(g.best, g.combo)
+        if milestone(g.combo) {
+            g.streak = g.combo
+            g.streak_t = t
+            g.streak_lost = 0
+        }
+        g.score += multiplier(g.combo) * (if perfect { 100 } else { 50 })
+        if perfect { g.perfect += 1 } else { g.good += 1 }
+        g.health = std.f32.min(1.0, g.health + (if perfect { 0.015 } else { 0.006 }))
+        g.verdict = if perfect { PERFECT } else { GOOD }
+        g.verdict_t = t
+        return
+    }
+    end_streak(mut g, t)
+    g.verdict = STRAY
+    g.verdict_t = t
+}
+
+/// Moves the song on to time `t`: passes missed notes and ends the song.
+pub fn tick(mut g: Game, t: f32) -> u32 {
+    if g.screen != PLAYING { return DO_NOTHING }
+    let rule = rules(g.diff)
+    for i in g.next.to_u64()..g.count.to_u64() {
+        if g.notes[i].t + rule.good_s >= t { break }
+        if g.notes[i].state == PENDING {
+            g.notes[i].state = MISS
+            g.miss += 1
+            end_streak(mut g, t)
+            g.health -= rule.miss_cost
+            g.verdict = MISS
+            g.verdict_t = t
+        }
+        g.next = i.to_u32() + 1
+        if g.health <= 0.0 {
+            g.health = 0.0
+            g.screen = FAILED
+            return DO_STOP
+        }
+    }
+    if t >= g.end_t { g.screen = DONE }
+    DO_NOTHING
+}
+
+/// The lane a key plays, or `LANES` if it plays none. Arrows run left, down, up, right.
+pub fn lane_of(key: u32) -> u32 {
+    match key {
+        KEY_LEFT => 0
+        KEY_DOWN => 1
+        KEY_UP => 2
+        KEY_RIGHT => 3
+        _ => std.num.min(key, LANES)
+    }
+}
+
+/// A key press on any screen. Returns what the page must do.
+pub fn key_down(mut g: Game, key: u32, t: f32) -> u32 {
+    let lane = lane_of(key)
+    if lane < LANES { g.input = if key < LANES { LETTERS } else { ARROWS } }
+    match g.screen {
+        MENU => {
+            match lane {
+                0 => { g.diff = (g.diff + 2) % 3 }
+                1 => { g.style = (g.style + 1) % 4 }
+                2 => { g.style = (g.style + 3) % 4 }
+                3 => { g.diff = (g.diff + 1) % 3 }
+                _ => {}
+            }
+            if key == KEY_ENTER { DO_LOAD } else { DO_NOTHING }
+        }
+        PLAYING => {
+            if lane < LANES {
+                hold(mut g, lane, t)
+                return DO_NOTHING
+            }
+            if key != KEY_ESC { return DO_NOTHING }
+            g.screen = PAUSED
+            DO_PAUSE
+        }
+        PAUSED => {
+            if key == KEY_ENTER || key == KEY_ESC {
+                g.screen = PLAYING
+                return DO_RESUME
+            }
+            if key == KEY_QUIT { to_menu(mut g) } else { DO_NOTHING }
+        }
+        LOADING => if key == KEY_ESC { to_menu(mut g) } else { DO_NOTHING }
+        _ => {
+            if key == KEY_ENTER { return DO_LOAD }
+            if key == KEY_ESC || key == KEY_QUIT { to_menu(mut g) } else { DO_NOTHING }
+        }
+    }
+}
+
+pub fn hold(mut g: Game, lane: u32, t: f32) {
+    g.held[lane.to_u64()] = 1
+    press(mut g, lane, t)
+}
+
+pub fn release(mut g: Game, lane: u32) {
+    if lane < LANES { g.held[lane.to_u64()] = 0 }
+}
+
+fn to_menu(mut g: Game) -> u32 {
+    g.screen = MENU
+    DO_STOP
+}
+
+pub fn accuracy(g: Game) -> f32 {
+    if g.count == 0 { return 0.0 }
+    (g.perfect.to_f32() + g.good.to_f32() * 0.5) / g.count.to_f32()
+}
+
+pub fn grade(accuracy: f32) -> str {
+    if accuracy >= 0.95 { return "S" }
+    if accuracy >= 0.88 { return "A" }
+    if accuracy >= 0.75 { return "B" }
+    if accuracy >= 0.60 { return "C" }
+    "D"
+}

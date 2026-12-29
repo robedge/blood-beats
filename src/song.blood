@@ -1,0 +1,333 @@
+namespace beats
+
+/// Styles are plain numbers because they cross into JavaScript.
+pub const SYNTHWAVE: u32 = 0
+pub const METAL: u32 = 1
+pub const DRUM_BASS: u32 = 2
+pub const CHIPTUNE: u32 = 3
+
+pub const STEPS: u64 = 16
+const TARGET_S: f64 = 88.0
+
+@derive(Copy, Eq)
+pub enum Part {
+    Kick
+    Snare
+    Hat
+    OpenHat
+    Crash
+    Bass
+    Lead
+    Arp
+    Pad
+}
+
+/// One sound in the song. `step` counts sixteenth notes from the start.
+@derive(Copy, Eq)
+pub struct Ev {
+    pub step: u64
+    pub len: u64
+    pub part: Part
+    pub midi: u32
+    pub vel: f32
+}
+
+pub struct Song {
+    pub style: u32
+    pub bpm: f64
+    pub key: audio.Key
+    pub bars: u64
+    pub evs: Vec<Ev>
+}
+
+@derive(Copy)
+struct Tone {
+    step: u64
+    len: u64
+    degree: i32
+}
+
+@derive(Copy, Eq)
+enum Section {
+    Intro
+    Verse
+    Chorus
+    Break
+}
+
+/// What one kind of section repeats: four chords, a two-bar tune and a drum beat.
+struct Theme {
+    chords: [i32; 4]
+    tune: Vec<Tone>
+    beat: u64
+}
+
+pub fn Song.step_s(s: Song) -> f64 { 15.0 / s.bpm }
+
+pub fn Song.length_s(s: Song) -> f64 { (s.bars * STEPS).to_f64() * s.step_s() }
+
+pub fn below(mut rng: u64, n: u64) -> u64 {
+    std.num.min((audio.rng_u01(mut rng) * n.to_f32()).to_u64(), n - 1)
+}
+
+pub fn chance(mut rng: u64, p: f32) -> bool { audio.rng_u01(mut rng) < p }
+
+fn hit(pattern: str, step: u64) -> bool { pattern.byte(step % pattern.len()) == 'x' }
+
+fn bpm_range(style: u32) -> (u64, u64) {
+    match style {
+        METAL => (150, 178)
+        DRUM_BASS => (170, 177)
+        CHIPTUNE => (128, 156)
+        _ => (94, 114)
+    }
+}
+
+fn pick_key(mut rng: u64, style: u32) -> audio.Key {
+    let root = below(mut rng, 12).to_u8()
+    let second = chance(mut rng, 0.5)
+    match style {
+        METAL => if second { audio.Key.phrygian(root) } else { audio.Key.harmonic_minor(root) }
+        CHIPTUNE => if second { audio.Key.major(root) } else { audio.Key.minor(root) }
+        _ => audio.Key.minor(root)
+    }
+}
+
+fn pick_chords(mut rng: u64, style: u32) -> [i32; 4] {
+    let i = below(mut rng, 5)
+    match style {
+        METAL => match i {
+            0 => [1, 1, 2, 1]
+            1 => [1, 6, 2, 1]
+            2 => [1, 1, 6, 5]
+            3 => [1, 3, 2, 5]
+            _ => [1, 4, 6, 2]
+        }
+        CHIPTUNE => match i {
+            0 => [1, 5, 6, 4]
+            1 => [1, 4, 5, 5]
+            2 => [6, 4, 1, 5]
+            3 => [1, 6, 4, 5]
+            _ => [4, 5, 1, 6]
+        }
+        _ => match i {
+            0 => [1, 6, 3, 7]
+            1 => [1, 7, 6, 7]
+            2 => [6, 7, 1, 1]
+            3 => [1, 4, 6, 5]
+            _ => [1, 3, 7, 6]
+        }
+    }
+}
+
+/// One bar of the tune, built from whole beats so it is easy to tap.
+/// Rolls only fall on the second and fourth beats, where they lead into a strong one.
+fn rhythm(mut rng: u64, style: u32, busy: bool) -> str {
+    let brisk: f32 = if style == METAL || style == CHIPTUNE { 0.7 } else { 0.5 }
+    let a = if chance(mut rng, if busy { brisk } else { 0.25 }) { "x.x." } else { "x..." }
+    let b = if chance(mut rng, 0.5) { "x.x." } else { "x..." }
+    if !busy { return "$a$b$a${if chance(mut rng, 0.4) { "...." } else { "x..." }}" }
+    let roll = match below(mut rng, 4) {
+        0 => "xxx."
+        1 => "x.xx"
+        _ => "xxxx"
+    }
+    match below(mut rng, 4) {
+        0 => "$a$roll$a$b"
+        1 => "$a$roll$a$roll"
+        _ => "$a$b$a$roll"
+    }
+}
+
+/// A tune that lands on chord notes on the beat. Rolls run straight up or down the scale.
+fn write_tune(mut rng: u64, style: u32, busy: bool) -> Vec<Tone> {
+    let first = rhythm(mut rng, style, busy)
+    let second = if chance(mut rng, 0.6) { rhythm(mut rng, style, busy) } else { first.clone() }
+    let both = "$first$second"
+    let tune: Vec<Tone> = []
+    let degree: i32 = 0
+    // Which way the current roll runs, or 0 outside one.
+    let run: i32 = 0
+    for step in 0..(STEPS * 2) {
+        if !hit(both, step) { continue }
+        if step % 4 == 0 {
+            let landing = run
+            run = 0
+            if hit(both, step + 3) || hit(both, step + 1) { run = if chance(mut rng, 0.5) { 1 } else { -1 } }
+            // 0, 2, 4 and 7 are the chord's root, third, fifth and octave.
+            degree = if run != 0 {
+                if run > 0 { 0 } else { 4 }
+            } else if landing != 0 {
+                if landing > 0 { 4 } else { 0 }
+            } else {
+                match below(mut rng, 4) {
+                    0 => 0
+                    1 => 2
+                    2 => 4
+                    _ => 7
+                }
+            }
+        } else if run != 0 {
+            degree += run
+        } else {
+            degree += if chance(mut rng, 0.5) { 1 } else { -1 }
+        }
+        let len: u64 = 1
+        while step + len < STEPS * 2 && len < 6 && !hit(both, step + len) { len += 1 }
+        tune.push(Tone { step, len, degree })
+    }
+    tune
+}
+
+fn write_theme(mut rng: u64, style: u32, busy: bool) -> Theme {
+    Theme {
+        chords: pick_chords(mut rng, style)
+        tune: write_tune(mut rng, style, busy)
+        beat: below(mut rng, 3)
+    }
+}
+
+fn kick_beat(style: u32, beat: u64) -> str {
+    match style {
+        METAL => match beat {
+            0 => "x.xxx.xxx.xxx.xx"
+            1 => "xxxxxxxxxxxxxxxx"
+            _ => "x..xx..xx..xx.xx"
+        }
+        DRUM_BASS => match beat {
+            0 => "x.........x....."
+            1 => "x..x......x....."
+            _ => "x.x.......xx...."
+        }
+        CHIPTUNE => match beat {
+            0 => "x...x...x...x..."
+            1 => "x.....x.x......."
+            _ => "x..x....x.x....."
+        }
+        _ => match beat {
+            0 => "x...x...x...x..."
+            1 => "x.......x.x....."
+            _ => "x...x...x...x.x."
+        }
+    }
+}
+
+fn snare_beat(style: u32, beat: u64) -> str {
+    if style == DRUM_BASS && beat == 2 { "....x..x.x..x..." } else { "....x.......x..." }
+}
+
+fn bass_beat(style: u32, beat: u64) -> str {
+    match style {
+        METAL => kick_beat(METAL, beat)
+        DRUM_BASS => if beat == 1 { "x.....x...x....." } else { "x.........x..x.." }
+        CHIPTUNE => "x.x.x.x.x.x.x.x."
+        _ => if beat == 1 { "x.xxx.xxx.xxx.xx" } else { "x.x.x.x.x.x.x.x." }
+    }
+}
+
+fn gap_after(pattern: str, step: u64) -> u64 {
+    let len: u64 = 1
+    while step + len < STEPS && !hit(pattern, step + len) { len += 1 }
+    len
+}
+
+fn section_at(phrase: u64, phrases: u64) -> Section {
+    if phrase == 0 { return .Intro }
+    if phrase + 1 == phrases { return .Chorus }
+    match (phrase - 1) % 8 {
+        2 | 3 | 6 | 7 => .Chorus
+        4 => .Break
+        _ => .Verse
+    }
+}
+
+/// The key's midi note for a zero-based degree, folded into the octaves around `octave`.
+fn pitch(key: audio.Key, degree: i32, octave: i32) -> u32 {
+    let up: i32 = if degree < 0 { -1 } else { degree / 7 }
+    let within: i32 = degree - up * 7
+    key.degree_midi(within + 1, octave + up).to_u32()
+}
+
+fn lead_octave(style: u32, section: Section) -> i32 {
+    match style {
+        METAL => if section == Section.Chorus { 4 } else { 3 }
+        CHIPTUNE => 5
+        _ => 4
+    }
+}
+
+/// Writes a new song. The same style and seed always give the same song.
+pub fn compose(style: u32, seed: u64) -> Song {
+    let rng = audio.hash_event_seed(seed, style, 0)
+    let range = bpm_range(style)
+    let bpm = (range.0 + below(mut rng, range.1 - range.0 + 1)).to_f64()
+    let key = pick_key(mut rng, style)
+    let phrases = (TARGET_S * bpm / 240.0 / 4.0 + 0.5).to_u64()
+    let verse = write_theme(mut rng, style, style == METAL || style == CHIPTUNE)
+    let chorus = write_theme(mut rng, style, true)
+    let quiet = write_theme(mut rng, style, false)
+    let evs: Vec<Ev> = []
+    for phrase in 0..phrases {
+        let section = section_at(phrase, phrases)
+        if section == Section.Chorus {
+            write_phrase(mut evs, mut rng, style, key, section, chorus, phrase * 4)
+        } else if section == Section.Verse {
+            write_phrase(mut evs, mut rng, style, key, section, verse, phrase * 4)
+        } else {
+            write_phrase(mut evs, mut rng, style, key, section, quiet, phrase * 4)
+        }
+    }
+    evs.sort_by { a, b => a.step.cmp(b.step) }
+    Song { style, bpm, key, bars: phrases * 4, evs }
+}
+
+fn write_phrase(mut evs: Vec<Ev>, mut rng: u64, style: u32, key: audio.Key, section: Section, theme: Theme, first_bar: u64) {
+    let full = section == Section.Chorus || section == Section.Verse
+    let kick = kick_beat(style, theme.beat)
+    let snare = snare_beat(style, theme.beat)
+    let bass = bass_beat(style, theme.beat)
+    if section == Section.Chorus {
+        evs.push(Ev { step: first_bar * STEPS, len: 8, part: .Crash, midi: 0, vel: 0.7 })
+    }
+    for bar in 0..4 {
+        let at = (first_bar + bar) * STEPS
+        let chord = theme.chords[bar] - 1
+        // The last bar of a phrase ends in a drum fill.
+        let fill = bar == 3
+        for step in 0..STEPS {
+            let now = at + step
+            let filling = fill && step >= 12
+            if (full || step % 8 == 0) && hit(kick, step) && !filling {
+                evs.push(Ev { step: now, len: 1, part: .Kick, midi: 0, vel: 0.95 })
+            }
+            if filling || (full && hit(snare, step)) {
+                let vel: f32 = if filling { 0.55 + (step - 12).to_f32() * 0.12 } else { 0.9 }
+                evs.push(Ev { step: now, len: 1, part: .Snare, midi: 0, vel })
+            }
+            if section != Section.Break && step % 2 == 0 {
+                let open = full && step % 8 == 6 && chance(mut rng, 0.5)
+                let vel: f32 = if step % 4 == 0 { 0.55 } else { 0.4 }
+                evs.push(Ev { step: now, len: 1, part: if open { .OpenHat } else { .Hat }, midi: 0, vel })
+            }
+            if hit(bass, step) && (section != Section.Break || step == 0) {
+                let len = if section == Section.Break { STEPS } else { gap_after(bass, step) }
+                evs.push(Ev { step: now, len, part: .Bass, midi: pitch(key, chord, 2), vel: 0.85 })
+            }
+            if (section == Section.Chorus || section == Section.Break) && style != METAL && step % 2 == 0 {
+                let climb: i32 = (step / 2 % 4).to_i32() * 2
+                evs.push(Ev { step: now, len: 2, part: .Arp, midi: pitch(key, chord + climb, 5), vel: 0.4 })
+            }
+        }
+        for third in 0..3 {
+            let midi = pitch(key, chord + third.to_i32() * 2, 3)
+            evs.push(Ev { step: at, len: STEPS, part: .Pad, midi, vel: 0.35 })
+        }
+        for tone in theme.tune {
+            if tone.step / STEPS != bar % 2 { continue }
+            // Vary the answer so a repeated tune does not sound pasted. Rolls keep their shape.
+            let turn: i32 = if bar >= 2 && tone.len > 2 && chance(mut rng, 0.25) { 1 } else { 0 }
+            let midi = pitch(key, chord + tone.degree + turn, lead_octave(style, section))
+            evs.push(Ev { step: at + tone.step % STEPS, len: tone.len, part: .Lead, midi, vel: 0.85 })
+        }
+    }
+}

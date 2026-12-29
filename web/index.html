@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090909">
+<title>Blood Beats</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Blood Beats">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23dc1f3a' d='M16 2C20 10 26 14 26 20a10 10 0 0 1-20 0C6 14 12 10 16 2z'/></svg>">
+<style>
+  html, body { margin: 0; height: 100%; background: #090909; overflow: hidden; overscroll-behavior: none }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent }
+  #status { position: absolute; left: 0; right: 0; bottom: calc(12px + env(safe-area-inset-bottom)); text-align: center; color: #ff4258; font: 16px ui-monospace, Menlo, Consolas, monospace }
+</style>
+</head>
+<body>
+<canvas id="stage" role="img" aria-label="Blood Beats, a rhythm game played with the D, F, J and K keys, the arrow keys, or taps"></canvas>
+<div id="status" role="alert"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
