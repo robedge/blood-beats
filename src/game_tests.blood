@@ -13,8 +13,8 @@ fn new_game(diff: u32, notes: [(f32, u32)]) -> Game {
 }
 
 test "timing windows follow the difficulty" {
-    // Late by 45 ms: perfect on easy and medium, good on hard. Late by 100 ms: a stray on hard.
-    let cases: [(u32, f32, u32); 6] = [(EASY, 0.045, PERFECT), (MEDIUM, 0.045, PERFECT), (HARD, 0.045, GOOD), (EASY, 0.10, GOOD), (MEDIUM, 0.10, GOOD), (HARD, 0.10, STRAY)]
+    // Late by 70 ms: perfect on easy and medium, good on hard. Late by 100 ms: a stray on hard.
+    let cases: [(u32, f32, u32); 6] = [(EASY, 0.07, PERFECT), (MEDIUM, 0.07, PERFECT), (HARD, 0.07, GOOD), (EASY, 0.10, GOOD), (MEDIUM, 0.10, GOOD), (HARD, 0.10, STRAY)]
     for c in cases {
         let g = new_game(c.0, [(5.0, 2)])
         press(mut g, 2, 5.0 + c.1)
@@ -253,6 +253,34 @@ test "the count-in fits in the page's three second lead" {
             assert count_in_s(g) * 3.0 < 2.9
         }
     }
+}
+
+test "a sliding finger plays the lanes it crosses, and empty ones cost nothing" {
+    // Notes wait in lanes 1 and 3. Lane 2 is empty.
+    let g = new_game(EASY, [(5.0, 0), (5.0, 1), (5.0, 3)])
+    hold(mut g, 0, 5.0)
+    assert slide(mut g, 0, 3, 5.0)
+    assert g.perfect == 3 && g.combo == 3 && g.verdict == PERFECT
+    // The finger now rests on lane 3, so that is the one a lift clears.
+    assert g.held[0] == 0 && g.held[3] == 1
+    release(mut g, 3)
+    assert g.held[3] == 0
+    // Staying in a lane does nothing, and a tap on an empty lane still breaks the streak.
+    assert !slide(mut g, 3, 3, 5.0) && g.combo == 3
+    press(mut g, 2, 5.0)
+    assert g.combo == 0 && g.verdict == STRAY
+}
+
+test "a finger keeping a hold can drift without dropping it" {
+    let g = new_game(EASY, [(5.0, 1), (5.2, 2)])
+    g.notes[0].hold = 1.0
+    hold(mut g, 1, 5.0)
+    assert !slide(mut g, 1, 2, 5.2)
+    assert g.held[1] == 1 && g.notes[1].state == PENDING
+    let _ = tick(mut g, 5.9)
+    assert g.notes[0].tail == HELD
+    // Once the hold is over, the finger slides again.
+    assert slide(mut g, 1, 2, 5.9) && g.held[1] == 0 && g.held[2] == 1
 }
 
 test "a hold pays when the key stays down to its end, and not when it is let go early" {

@@ -169,8 +169,32 @@ fn end_streak(mut g: Game, t: f32) {
     g.combo = 0
 }
 
-/// A lane press at song time `t`: judges the earliest waiting note in reach.
+/// A lane press at song time `t`: a press with no note in reach breaks the streak.
 pub fn press(mut g: Game, lane: u32, t: f32) {
+    if strike(mut g, lane, t) { return }
+    end_streak(mut g, t)
+    g.verdict = STRAY
+    g.verdict_t = t
+}
+
+/// A finger sliding from one lane to another plays every lane it crosses.
+/// An empty lane costs nothing, or a slide across the track would break the streak on its way.
+/// Returns whether the finger changed lanes, so the page lifts the right one later.
+pub fn slide(mut g: Game, from: u32, to: u32, t: f32) -> bool {
+    // A finger keeping a hold may drift without dropping it.
+    if from == to || g.holding[from.to_u64()] != 0 { return false }
+    g.held[from.to_u64()] = 0
+    let lane = from
+    while lane != to {
+        lane = if to > lane { lane + 1 } else { lane - 1 }
+        let _ = strike(mut g, lane, t)
+    }
+    g.held[to.to_u64()] = 1
+    true
+}
+
+/// Judges the earliest waiting note in reach of `lane`. Returns whether there was one.
+fn strike(mut g: Game, lane: u32, t: f32) -> bool {
     let rule = rules(g.diff)
     g.press_t[lane.to_u64()] = t
     for i in g.next.to_u64()..g.count.to_u64() {
@@ -197,11 +221,9 @@ pub fn press(mut g: Game, lane: u32, t: f32) {
         g.health = std.f32.min(1.0, g.health + (if perfect { 0.015 } else { 0.006 }))
         g.verdict = if perfect { PERFECT } else { GOOD }
         g.verdict_t = t
-        return
+        return true
     }
-    end_streak(mut g, t)
-    g.verdict = STRAY
-    g.verdict_t = t
+    false
 }
 
 /// When a held note counts as kept to its end. Letting go a touch early is forgiven.

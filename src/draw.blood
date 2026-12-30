@@ -276,7 +276,7 @@ fn draw_menu(g: Game, l: Layout, pulse: f32, wall: f32, mut p: Pen) {
         if on { p.torn(CRIMSON, 1.0, x, l.diff_y + 10.0, wide, 5.0, i + 5) } else { p.rect(GREY, 0.5, x, l.diff_y + 11.0, wide, 1.0) }
     }
     let touch = g.input == TOUCH
-    let how = if touch { "tap a lane as each drop lands" } else { "play with d f j k or the arrow keys" }
+    let how = if touch { "tap or slide into a lane as each drop lands" } else { "play with d f j k or the arrow keys" }
     if l.tall {
         if touch { p.center(GREY, 1.0, 24.0, l.w / 2.0, l.diff_y + 230.0, how) } else { draw_keys(l.w / 2.0, l.diff_y + 225.0, mut p) }
         return

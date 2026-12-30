@@ -38,9 +38,9 @@ pub struct Rules {
 
 pub fn rules(diff: u32) -> Rules {
     match diff {
-        EASY => Rules { gap_s: 0.40, roll_s: 0.33, roll_steps: 64, chord_steps: 0, perfect_s: 0.060, good_s: 0.140, miss_cost: 0.04, approach_s: 2.2 }
-        MEDIUM => Rules { gap_s: 0.38, roll_s: 0.18, roll_steps: 32, chord_steps: 32, perfect_s: 0.055, good_s: 0.130, miss_cost: 0.03, approach_s: 2.0 }
-        _ => Rules { gap_s: 0.16, roll_s: 0.08, roll_steps: 16, chord_steps: 16, perfect_s: 0.042, good_s: 0.095, miss_cost: 0.035, approach_s: 1.5 }
+        EASY => Rules { gap_s: 0.40, roll_s: 0.33, roll_steps: 64, chord_steps: 0, perfect_s: 0.085, good_s: 0.140, miss_cost: 0.04, approach_s: 2.2 }
+        MEDIUM => Rules { gap_s: 0.38, roll_s: 0.18, roll_steps: 32, chord_steps: 32, perfect_s: 0.075, good_s: 0.130, miss_cost: 0.03, approach_s: 2.0 }
+        _ => Rules { gap_s: 0.16, roll_s: 0.08, roll_steps: 16, chord_steps: 16, perfect_s: 0.060, good_s: 0.095, miss_cost: 0.035, approach_s: 1.5 }
     }
 }
 

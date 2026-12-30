@@ -39,6 +39,12 @@ pub fn bb_click(mut game: Game, x: f32, y: f32, t: f32, touch: u32) -> u32 { cli
 @export("bb_lift")
 pub fn bb_lift(mut game: Game, x: f32) { release(mut game, tap_lane(game, x)) }
 
+/// A finger on the track has moved. Returns 1 when it changed lanes, so the page remembers where it is.
+@export("bb_slide")
+pub fn bb_slide(mut game: Game, from_x: f32, to_x: f32, t: f32) -> u32 {
+    if slide(mut game, tap_lane(game, from_x), tap_lane(game, to_x), t) { 1 } else { 0 }
+}
+
 /// Seconds between the beeps that count a song in.
 @export("bb_count_in_s")
 pub fn bb_count_in_s(game: Game) -> f32 { count_in_s(game) }

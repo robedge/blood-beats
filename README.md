@@ -20,7 +20,7 @@ Open http://localhost:8137. The game needs a server because browsers won't load 
 | S | Share a link to the song |
 | Esc | Pause and resume |
 
-On a phone, tap the four columns. It works upright or sideways.
+On a phone, tap the four columns, or slide a finger across them to play a fast run. It works upright or sideways.
 
 Some notes trail a stream: keep the key or finger down until the stream ends.
 

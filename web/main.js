@@ -24,7 +24,7 @@ let audio, source, gain, startAt = 0
 let offset = null      // song seconds minus page seconds, or null while the sound is stopped
 let frozen = -LEAD_IN_S
 let playedAt = -Infinity // when a finger or click last landed during a song
-const fingers = new Map() // where each finger went down, so lifting it frees that lane
+const fingers = new Map() // the place of each finger on the track, so lifting it frees that lane
 let song = 0           // counts loads, so a cancelled one is ignored
 
 const worker = new Worker('worker.js', { type: 'module' })
@@ -214,6 +214,14 @@ stage.addEventListener('click', event => {
   if (event.pointerType !== 'mouse' && !matchMedia('(display-mode: fullscreen)').matches) {
     document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
   }
+})
+
+// A finger sliding into another lane plays it, so fast runs need no lifting.
+addEventListener('pointermove', event => {
+  if (!blood || !fingers.has(event.pointerId) || screen() !== PLAYING) return
+  playedAt = performance.now()
+  const [x] = point(event)
+  if (blood.bb_slide(game, fingers.get(event.pointerId), x, songTime(event.timeStamp))) fingers.set(event.pointerId, x)
 })
 
 for (const type of ['pointerup', 'pointercancel']) {
